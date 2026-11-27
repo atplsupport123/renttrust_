@@ -1,0 +1,14 @@
+# Dependencies and generated output
+**/node_modules/
+**/dist/
+frontend/android/**/build/
+frontend/android/.gradle/
+
+# Local environment and secrets
+**/.env
+**/.env.*
+!**/.env.example
+
+# Local archives and build artifacts
+*.zip
+*.apk

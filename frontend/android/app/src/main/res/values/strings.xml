@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Renttrust</string>
+    <string name="title_activity_main">Renttrust</string>
+    <string name="package_name">com.renttrust.app</string>
+    <string name="custom_url_scheme">com.renttrust.app</string>
+</resources>
