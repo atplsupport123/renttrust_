@@ -2,7 +2,7 @@ import { NextFunction, Request, RequestHandler, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { config } from '../config';
 
-export type Role = 'landlord' | 'tenant' | 'owner';
+export type Role = 'landlord' | 'tenant' | 'owner' | 'staff';
 export interface AuthUser { id: string; role: Role }
 
 declare global {

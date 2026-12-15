@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
-import { BarChart, Badge, ErrorNote, Loading, StatCard, Toggle } from '../../components/ui';
+import { Badge, BarChart, ErrorNote, Loading, StatCard, Toggle } from '../../components/ui';
 import { api } from '../../lib/api';
-import { inr, lakh, shortDate } from '../../lib/format';
+import { inr, lakh } from '../../lib/format';
 
 export default function LandlordDashboard() {
   const { user } = useAuth();
@@ -33,8 +34,13 @@ export default function LandlordDashboard() {
               : 'No active subscription. Choose a package to go live.'}
           </p>
         </div>
-        <Toggle on={d.live} onChange={setLive} label="Property live" />
+        {sub?.active ? <Toggle on={d.live} onChange={setLive} label="Property live" /> : <Link className="btn-gold" to="/landlord/packages">View packages</Link>}
       </div>
+
+      {d.propertyCount === 0 && <section className="card mb-5 flex flex-wrap items-center justify-between gap-4 border border-gold/40 bg-amber-50">
+        <div><h2 className="font-extrabold">Set up your landlord dashboard</h2><p className="text-sm text-ink-soft">Add your first property and room inventory to see occupancy, bookings, and rent collection here.</p></div>
+        <Link className="btn-primary" to="/landlord/property-profile">＋ Add your first property</Link>
+      </section>}
 
       <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard label="Occupancy" value={`${d.occupancy}%`} icon="🛏" note="Across all units" />
@@ -45,8 +51,8 @@ export default function LandlordDashboard() {
 
       <div className="grid gap-5 lg:grid-cols-3">
         <section className="card lg:col-span-2">
-          <h2 className="mb-4 font-bold">Rent collection <span className="ml-2 rounded-full bg-brand-100 px-2 py-0.5 text-xs text-brand">6 months</span></h2>
-          <BarChart data={d.chart} format={lakh} />
+          <div className="mb-4"><h2 className="font-bold">Rent collection</h2><p className="text-xs text-ink-soft">Monthly collected rent compared with pending and overdue payments</p></div>
+          <BarChart data={d.chart ?? []} format={inr} />
         </section>
         <section className="card">
           <h2 className="mb-3 font-bold">Recent payments</h2>

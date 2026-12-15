@@ -2,14 +2,22 @@ import bcrypt from 'bcryptjs';
 import { pool, query } from './pool';
 
 const PASSWORD = 'Password@123';
+const DEMO_PHONES: Record<string, string> = {
+  'owner@renttrust.com': '9000000001', 'staff@renttrust.com': '9000000011', 'rahul@renttrust.com': '9000000002',
+  'meera@renttrust.com': '9000000003', 'vikas@renttrust.com': '9000000004',
+  'ananya@gmail.com': '9000000005', 'aman@gmail.com': '9000000006',
+  'priya@gmail.com': '9000000007', 'karan@gmail.com': '9000000008',
+  'divya@gmail.com': '9000000009', 'sneha@mail.com': '9000000010',
+};
 
 async function user(role: string, name: string, email: string, extra: Record<string, unknown> = {}) {
   const hash = await bcrypt.hash(PASSWORD, 10);
   const [u] = await query(
-    `INSERT INTO users (role, full_name, phone, email, password_hash, city, verification, onboarding, trust_score)
-     VALUES ($1,$2,'9876543210',$3,$4,$5,$6,$7,$8)
-     ON CONFLICT (email) DO UPDATE SET full_name = EXCLUDED.full_name RETURNING id`,
-    [role, name, email, hash, extra.city ?? 'Pune', extra.verification ?? 'verified', extra.onboarding ?? 'approved', extra.trust ?? 70]);
+    `INSERT INTO users (role, full_name, phone, email, email_verified, phone_verified, password_hash, city, verification, onboarding, trust_score)
+     VALUES ($1,$2,$3,$4,true,true,$5,$6,$7,$8,$9)
+     ON CONFLICT (email) DO UPDATE SET full_name=EXCLUDED.full_name, phone=EXCLUDED.phone,
+       email_verified=true, phone_verified=true RETURNING id`,
+    [role, name, DEMO_PHONES[email] ?? '9000000099', email, hash, extra.city ?? 'Pune', extra.verification ?? 'verified', extra.onboarding ?? 'approved', extra.trust ?? 70]);
   return u.id as string;
 }
 
@@ -17,6 +25,7 @@ async function main() {
   await pool.query(`TRUNCATE users, platform_revenue, coupons, blogs RESTART IDENTITY CASCADE`);
 
   const owner = await user('owner', 'Platform Admin', 'owner@renttrust.com');
+  await user('staff', 'Renttrust Staff', 'staff@renttrust.com');
   const rahul = await user('landlord', 'Rahul Sharma', 'rahul@renttrust.com');
   const meera = await user('landlord', 'Meera Joshi', 'meera@renttrust.com', { onboarding: 'pending' });
   await user('landlord', 'Vikas Rana', 'vikas@renttrust.com');
@@ -33,26 +42,28 @@ async function main() {
   const greenNest = await prop('Green Nest PG', 'PG', true, 4.7, 8500);
   const campus = await prop('Campus Hostel', 'Hostel', true, 4.5, 6200);
   const skyline = await prop('Skyline Apt', 'Apartment', true, 4.6, 21000);
-  const lotus = await prop('Lotus Rooms', 'Rooms', false, 4.2, 7000);
+  const lotus = await prop('Lotus Rooms', 'Rooms', true, 4.2, 7000);
 
-  const unit = async (p: string, label: string, rent: number, status: string) =>
-    (await query('INSERT INTO units (property_id,label,rent,status) VALUES ($1,$2,$3,$4) RETURNING id', [p, label, rent, status]))[0].id as string;
-  const u204 = await unit(greenNest, 'Room 204 (Double)', 8500, 'occupied');
-  await unit(greenNest, 'Bed 2, Room 101', 8500, 'available');
-  const dormB4 = await unit(campus, 'Dorm B-4', 6200, 'occupied');
-  await unit(campus, 'Bed 4, Dorm B', 6200, 'available');
-  const apt3a = await unit(skyline, 'Apt 3A', 21000, 'occupied');
-  await unit(skyline, '3B (2BHK)', 21000, 'available');
-  const room7 = await unit(lotus, 'Room 7', 7000, 'occupied');
+  const unit = async (p: string, label: string, rent: number, status: string, floor: number, roomType: string, beds: string[]) =>
+    (await query('INSERT INTO units (property_id,label,rent,status,floor,room_type,bed_statuses) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id', [p,label,rent,status,floor,roomType,beds]))[0].id as string;
+  const u101 = await unit(greenNest, 'Room 101', 8500, 'occupied', 1, 'Double', ['occupied','available']);
+  const u102 = await unit(greenNest, 'Room 102', 8500, 'occupied', 1, 'Triple', ['occupied','occupied','booked']);
+  const u103 = await unit(campus, 'Room 103', 6200, 'available', 1, 'Single', ['available']);
+  const u104 = await unit(campus, 'Room 104', 6200, 'available', 1, 'Double', ['booked','booked']);
+  const u201 = await unit(skyline, 'Room 201', 21000, 'occupied', 2, 'Four sharing AC', ['occupied','occupied','available','booked']);
+  await unit(skyline, 'Room 202', 21000, 'available', 2, 'Double', ['available','available']);
+  const u203 = await unit(lotus, 'Room 203', 7000, 'occupied', 2, 'Single', ['occupied']);
   const ten = async (t: string, p: string, un: string, rent: number, status: string, moveIn: string, extra = '') =>
     (await query(
       `INSERT INTO tenancies (tenant_id,landlord_id,property_id,unit_id,rent,move_in,kyc_status,agreement,status,auto_pay,notice_given,checkout_date)
        VALUES ($1,$2,$3,$4,$5,$6,'verified','signed',$7,$8,${extra ? "CURRENT_DATE - 25, CURRENT_DATE + 4" : 'NULL, NULL'}) RETURNING id`,
       [t, rahul, p, un, rent, moveIn, status, t === ananya]))[0].id as string;
-  const tAnanya = await ten(ananya, greenNest, u204, 8500, 'active', '2026-06-01');
-  await ten(karan, campus, dormB4, 6200, 'overdue', '2026-03-01', 'notice');
-  await ten(priya, skyline, apt3a, 21000, 'active', '2026-02-01');
-  await ten(divya, lotus, room7, 7000, 'active', '2026-04-01');
+  const tAnanya = await ten(ananya, greenNest, u101, 8500, 'active', '2026-06-01');
+  await ten(karan, greenNest, u102, 8500, 'overdue', '2026-03-01', 'notice');
+  await ten(divya, greenNest, u102, 8500, 'active', '2026-04-01');
+  await ten(priya, skyline, u201, 21000, 'active', '2026-02-01');
+  await ten(aman, skyline, u201, 21000, 'active', '2026-05-01');
+  await ten(sneha, lotus, u203, 7000, 'active', '2026-07-01');
 
   // Payment history: Ananya has paid Aug-Nov; others paid this month except Karan.
   const pay = (tenancy: string | null, tenant: string, label: string, amt: number, mode: string, monthsAgo: number, status: string, rc?: string) =>
@@ -105,8 +116,10 @@ async function main() {
     ($3,$2,'Thanks!',now()-interval '1 day')`, [karan, rahul, priya]);
 
   // Owner-side data
-  await query(`INSERT INTO coupons (code,offer,used,expires_on) VALUES
-    ('WELCOME10','10% off first month',182,'2026-12-31'),('TRUST200','₹200 off for score 80+',64,'2027-01-15'),('FEST50','₹50 off',300,'2026-11-10')`);
+  await query(`INSERT INTO coupons (code,offer,discount_type,discount_value,used,usage_limit,expires_on) VALUES
+    ('WELCOME10','10% off first month','percentage',10,182,500,'2026-12-31'),
+    ('TRUST200','₹200 off for score 80+','fixed',200,64,250,'2027-01-15'),
+    ('FEST50','₹50 off','fixed',50,300,500,'2026-11-10')`);
   await query(`INSERT INTO refunds (ref_no,user_id,amount,reason) VALUES ('RF-210',$1,2000,'Booking cancelled'),('RF-211',$2,5000,'Duplicate payment')`, [sneha, aman]);
   await query(`INSERT INTO invoices (invoice_no,landlord_id,amount,issued_on,status) VALUES
     ('INV-2026-401',$1,4999,'2026-11-01','paid'),('INV-2026-402',$2,2999,'2026-11-03','pending')`, [rahul, meera]);
@@ -126,7 +139,7 @@ async function main() {
     }
   }
 
-  console.log(`Seeded. Demo logins (password ${PASSWORD}):\n  landlord rahul@renttrust.com\n  tenant   ananya@gmail.com\n  owner    owner@renttrust.com`);
+  console.log(`Seeded. Demo logins (password ${PASSWORD}):\n  landlord rahul@renttrust.com\n  tenant   ananya@gmail.com\n  owner    owner@renttrust.com\n  staff    staff@renttrust.com`);
   await pool.end();
 }
 main().catch((e) => { console.error(e); process.exit(1); });

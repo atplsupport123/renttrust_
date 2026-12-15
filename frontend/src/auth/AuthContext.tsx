@@ -4,8 +4,9 @@ import { Role, User } from '../types';
 
 interface AuthCtx {
   user: User | null;
-  login: (role: Role, email: string, password: string) => Promise<User>;
-  register: (payload: Record<string, unknown>) => Promise<User>;
+  login: (role: Role, identifier: string, password: string) => Promise<User>;
+  beginRegistration: (payload: Record<string, unknown>) => Promise<{ challengeId: string; destination: string; channel: 'email' | 'phone' }>;
+  verifyRegistration: (challengeId: string, code: string) => Promise<User>;
   setUser: (u: User) => void;
   logout: () => void;
 }
@@ -24,8 +25,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value: AuthCtx = {
     user,
     setUser,
-    login: async (role, email, password) => finish(await api('/auth/login', { body: { role, email, password } })),
-    register: async (payload) => finish(await api('/auth/register', { body: payload })),
+    login: async (role, identifier, password) => finish(await api('/auth/login', { body: { role, identifier, password } })),
+    beginRegistration: async (payload) => api('/auth/register', { body: payload }),
+    verifyRegistration: async (challengeId, code) => finish(await api('/auth/register/verify', { body: { challengeId, code } })),
     logout: () => { tokenStore.clear(); localStorage.removeItem('rt_user'); setUserState(null); },
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

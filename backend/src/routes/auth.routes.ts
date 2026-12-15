@@ -1,18 +1,20 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import { createHash, randomBytes } from 'crypto';
+import { createHash, randomBytes, randomInt } from 'crypto';
 import nodemailer from 'nodemailer';
 import { z } from 'zod';
 import { pool, query } from '../db/pool';
 import { config } from '../config';
 import { requireAuth, signToken, wrap } from '../middleware/auth';
+import { awardRequiredDocumentPoints, awardRewardPoints } from '../services/rewards';
+import { getThirdPartySetting } from '../services/thirdPartySettings';
 
 const r = Router();
-const role = z.enum(['landlord', 'tenant', 'owner']);
+const role = z.enum(['landlord', 'tenant', 'owner', 'staff']);
+const publicRole = z.enum(['landlord', 'tenant', 'owner']);
 
-const registerSchema = z
-  .object({
-    role,
+const registrationFields = z.object({
+    role: publicRole,
     fullName: z.string().min(2, 'Enter your full name.'),
     phone: z.string().regex(/^\d{10}$/, 'Phone must be 10 digits.'),
     email: z.string().email('Enter a valid email.'),
@@ -22,30 +24,39 @@ const registerSchema = z
     propertyType: z.string().optional(),
     lookingFor: z.string().optional(),
     inviteCode: z.string().optional(),
-  })
+  });
+const registrationStartSchema = registrationFields.extend({ verificationChannel: z.enum(['email', 'phone']) })
   .refine((d) => d.password === d.confirmPassword, { message: 'Passwords do not match.', path: ['confirmPassword'] });
 
 const publicUser = (u: any) => ({
-  id: u.id, role: u.role, fullName: u.full_name, email: u.email, phone: u.phone, city: u.city,
+  id: u.id, role: u.role, fullName: u.full_name, email: u.email, phone: u.phone, city: u.city, profileImage: u.profile_image ?? '', rewardPoints: u.reward_points ?? 0,
 });
 
 const resetMessage = 'If an account matches that email, password reset instructions will be sent shortly.';
 
+async function smtpConfig() {
+  const saved = await getThirdPartySetting('smtp');
+  if (saved?.enabled) return {
+    host: String(saved.config.host), port: Number(saved.config.port), secure: saved.config.encryption === 'SSL',
+    requireTLS: saved.config.encryption === 'TLS',
+    auth: saved.config.username ? { user: saved.config.username, pass: saved.secrets.password ?? '' } : undefined,
+    from: `\"${String(saved.config.mailerName ?? 'Renttrust').replace(/[\"<>]/g, '')}\" <${saved.config.fromEmail}>`,
+  };
+  if (!config.smtpHost || !config.smtpFrom) return null;
+  return { host: config.smtpHost, port: config.smtpPort, secure: config.smtpSecure, requireTLS: false, auth: config.smtpUser ? { user: config.smtpUser, pass: config.smtpPassword } : undefined, from: config.smtpFrom };
+}
+
 async function sendPasswordReset(email: string, url: string) {
-  if (!config.smtpHost || !config.smtpFrom) {
+  const mail = await smtpConfig();
+  if (!mail) {
     if (config.nodeEnv === 'production') throw new Error('SMTP is not configured.');
     console.info(`[password reset] ${email}: ${url}`);
     return;
   }
 
-  const transport = nodemailer.createTransport({
-    host: config.smtpHost,
-    port: config.smtpPort,
-    secure: config.smtpSecure,
-    auth: config.smtpUser ? { user: config.smtpUser, pass: config.smtpPassword } : undefined,
-  });
+  const transport = nodemailer.createTransport({ host: mail.host, port: mail.port, secure: mail.secure, requireTLS: mail.requireTLS, auth: mail.auth });
   await transport.sendMail({
-    from: config.smtpFrom,
+    from: mail.from,
     to: email,
     subject: 'Reset your Renttrust password',
     text: `Use this link to reset your password. It expires in 30 minutes:\n\n${url}\n\nIf you did not request this, you can ignore this email.`,
@@ -53,33 +64,149 @@ async function sendPasswordReset(email: string, url: string) {
   });
 }
 
+function maskDestination(channel: 'email' | 'phone', destination: string) {
+  if (channel === 'email') {
+    const [name, domain] = destination.split('@');
+    return `${name.slice(0, 2)}${'*'.repeat(Math.max(name.length - 2, 2))}@${domain}`;
+  }
+  return `${'*'.repeat(Math.max(destination.length - 4, 0))}${destination.slice(-4)}`;
+}
+
+async function sendRegistrationOtp(channel: 'email' | 'phone', destination: string, code: string) {
+  if (channel === 'email') {
+    const mail = await smtpConfig();
+    if (mail) {
+      const transport = nodemailer.createTransport({ host: mail.host, port: mail.port, secure: mail.secure, requireTLS: mail.requireTLS, auth: mail.auth });
+      await transport.sendMail({
+        from: mail.from, to: destination, subject: 'Your Renttrust verification code',
+        text: `Your Renttrust verification code is ${code}. It expires in 10 minutes. Do not share it with anyone.`,
+      });
+      return;
+    }
+  }
+
+  if (channel === 'phone') {
+    const twoFactor = await getThirdPartySetting('2factor');
+    if (twoFactor?.enabled && twoFactor.secrets.apiKey) {
+      const phone = /^\d{10}$/.test(destination) ? `+91${destination}` : destination;
+      const url = `https://2factor.in/API/V1/${encodeURIComponent(twoFactor.secrets.apiKey)}/SMS/${encodeURIComponent(phone)}/${encodeURIComponent(code)}`;
+      const response = await fetch(url, { method: 'POST' });
+      const body = await response.text();
+      let result: any = {};
+      try { result = JSON.parse(body); } catch { /* Some provider responses are plain text. */ }
+      if (!response.ok || /error|failure/i.test(String(result.Status ?? result.status ?? ''))) throw new Error('Could not send the SMS verification code. Check the 2Factor API key and account.');
+      return;
+    }
+  }
+
+  if (channel === 'phone' && config.twilioAccountSid && config.twilioAuthToken && config.twilioFrom) {
+    const to = /^\d{10}$/.test(destination) ? `+91${destination}` : destination;
+    const body = new URLSearchParams({ To: to, From: config.twilioFrom, Body: `Your Renttrust verification code is ${code}. It expires in 10 minutes.` });
+    const auth = Buffer.from(`${config.twilioAccountSid}:${config.twilioAuthToken}`).toString('base64');
+    const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${config.twilioAccountSid}/Messages.json`, {
+      method: 'POST', headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body,
+    });
+    if (!response.ok) throw new Error('Could not send the SMS verification code. Check the SMS provider settings.');
+    return;
+  }
+
+  if (config.nodeEnv === 'production') {
+    throw new Error(channel === 'email' ? 'Email OTP delivery is not configured.' : 'SMS OTP delivery is not configured.');
+  }
+  console.info(`[registration OTP] ${channel} ${maskDestination(channel, destination)}: ${code}`);
+}
+
 r.post('/register', wrap(async (req, res) => {
-  const d = registerSchema.parse(req.body);
+  const d = registrationStartSchema.parse(req.body);
   if (d.role === 'owner' && d.inviteCode !== config.ownerInviteCode) {
     return res.status(403).json({ error: 'That admin invite code is not valid.' });
   }
+  const [existingEmail] = await query('SELECT id FROM users WHERE email=lower($1)', [d.email]);
+  if (existingEmail) return res.status(409).json({ error: 'This email is already registered. Sign in instead.' });
+  const [existingPhone] = await query('SELECT id FROM users WHERE phone=$1', [d.phone]);
+  if (existingPhone) return res.status(409).json({ error: 'This phone number is already registered. Sign in instead.' });
+  const [recentChallenge] = await query(
+    `SELECT id FROM registration_otps WHERE consumed_at IS NULL AND created_at > now()-interval '1 minute'
+      AND (email=lower($1) OR phone=$2) LIMIT 1`, [d.email, d.phone]);
+  if (recentChallenge) return res.status(429).json({ error: 'Please wait one minute before requesting another code.' });
+
   const hash = await bcrypt.hash(d.password, 10);
-  const [u] = await query(
-    `INSERT INTO users (role, full_name, phone, email, password_hash, city, property_type, looking_for, onboarding)
-     VALUES ($1,$2,$3,lower($4),$5,$6,$7,$8,$9) RETURNING *`,
-    [d.role, d.fullName, d.phone, d.email, hash, d.city ?? null, d.propertyType ?? null, d.lookingFor ?? null,
-     d.role === 'landlord' ? 'pending' : 'approved'],
-  );
-  res.status(201).json({ token: signToken({ id: u.id, role: u.role }), user: publicUser(u) });
+  const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  const codeHash = await bcrypt.hash(code, 10);
+  const destination = d.verificationChannel === 'email' ? d.email.toLowerCase() : d.phone;
+  await query('UPDATE registration_otps SET consumed_at=now() WHERE consumed_at IS NULL AND (email=lower($1) OR phone=$2)', [d.email, d.phone]);
+  await query('DELETE FROM registration_otps WHERE expires_at < now() - interval \'1 day\'');
+  const [challenge] = await query(
+    `INSERT INTO registration_otps (role,full_name,phone,email,password_hash,city,property_type,looking_for,channel,destination,code_hash,expires_at)
+     VALUES ($1,$2,$3,lower($4),$5,$6,$7,$8,$9,$10,$11,now()+interval '10 minutes') RETURNING id`,
+    [d.role,d.fullName,d.phone,d.email,hash,d.city ?? null,d.propertyType ?? null,d.lookingFor ?? null,d.verificationChannel,destination,codeHash]);
+  try {
+    await sendRegistrationOtp(d.verificationChannel, destination, code);
+  } catch (error) {
+    await query('DELETE FROM registration_otps WHERE id=$1', [challenge.id]);
+    throw error;
+  }
+  res.status(200).json({ challengeId: challenge.id, destination: maskDestination(d.verificationChannel, destination), channel: d.verificationChannel });
+}));
+
+r.post('/register/verify', wrap(async (req, res) => {
+  const d = z.object({ challengeId: z.string().uuid(), code: z.string().regex(/^\d{6}$/) }).parse(req.body);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await client.query('SELECT * FROM registration_otps WHERE id=$1 AND consumed_at IS NULL FOR UPDATE', [d.challengeId]);
+    const challenge = result.rows[0];
+    if (!challenge || new Date(challenge.expires_at).getTime() <= Date.now()) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'This verification code expired. Request a new code.' });
+    }
+    if (challenge.attempts >= 5) {
+      await client.query('ROLLBACK');
+      return res.status(429).json({ error: 'Too many incorrect codes. Request a new verification code.' });
+    }
+    if (!(await bcrypt.compare(d.code, challenge.code_hash))) {
+      await client.query('UPDATE registration_otps SET attempts=attempts+1 WHERE id=$1', [d.challengeId]);
+      await client.query('COMMIT');
+      return res.status(400).json({ error: 'That verification code is incorrect.' });
+    }
+    const duplicate = await client.query('SELECT id FROM users WHERE email=lower($1) OR phone=$2 LIMIT 1', [challenge.email, challenge.phone]);
+    if (duplicate.rows[0]) {
+      await client.query('UPDATE registration_otps SET consumed_at=now() WHERE id=$1', [d.challengeId]);
+      await client.query('COMMIT');
+      return res.status(409).json({ error: 'This email or phone number is already registered. Sign in instead.' });
+    }
+    const inserted = await client.query(
+      `INSERT INTO users (role,full_name,phone,email,email_verified,phone_verified,password_hash,city,property_type,looking_for,onboarding)
+       VALUES ($1,$2,$3,lower($4),$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+      [challenge.role,challenge.full_name,challenge.phone,challenge.email,challenge.channel==='email',challenge.channel==='phone',challenge.password_hash,challenge.city,challenge.property_type,challenge.looking_for,challenge.role==='landlord'?'pending':'approved']);
+    const u = inserted.rows[0];
+    await client.query('UPDATE registration_otps SET consumed_at=now() WHERE id=$1', [d.challengeId]);
+    await client.query('COMMIT');
+    res.status(201).json({ token: signToken({ id: u.id, role: u.role }), user: publicUser(u) });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }));
 
 r.post('/login', wrap(async (req, res) => {
-  const d = z.object({ role, email: z.string().email(), password: z.string().min(1) }).parse(req.body);
-  const [u] = await query('SELECT * FROM users WHERE email = lower($1) AND role = $2', [d.email, d.role]);
+  const d = z.object({ role, identifier: z.string().trim().min(3), password: z.string().min(1) }).parse(req.body);
+  const users = await query(
+    `SELECT * FROM users WHERE role=$2 AND status='active' AND
+      ((email=lower($1) AND email_verified=true) OR (phone=$1 AND phone_verified=true)) LIMIT 2`, [d.identifier, d.role]);
+  if (users.length > 1) return res.status(409).json({ error: 'This phone number is linked to multiple accounts. Sign in with email.' });
+  const u = users[0];
   if (!u || !(await bcrypt.compare(d.password, u.password_hash))) {
-    return res.status(401).json({ error: 'Email or password is incorrect.' });
+    return res.status(401).json({ error: 'Email/phone or password is incorrect.' });
   }
   res.json({ token: signToken({ id: u.id, role: u.role }), user: publicUser(u) });
 }));
 
 r.post('/forgot-password', wrap(async (req, res) => {
   const d = z.object({ role, email: z.string().email() }).parse(req.body);
-  if (config.nodeEnv === 'production' && (!config.smtpHost || !config.smtpFrom)) {
+  if (config.nodeEnv === 'production' && !(await smtpConfig())) {
     return res.status(503).json({ error: 'Password reset email is not configured. Please contact support.' });
   }
 
@@ -164,12 +291,33 @@ r.put('/me', requireAuth, wrap(async (req, res) => {
     fullName: z.string().min(2),
     email: z.string().email(),
     phone: z.string().regex(/^\+?[\d\s]{10,15}$/, 'Enter a valid phone number.'),
+    profileImage: z.string().max(700_000).regex(/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/).optional(),
   }).parse(req.body);
   const [u] = await query(
-    'UPDATE users SET full_name=$1, email=lower($2), phone=$3 WHERE id=$4 RETURNING *',
-    [d.fullName, d.email, d.phone, req.user!.id],
+    'UPDATE users SET full_name=$1, email=lower($2), phone=$3, profile_image=COALESCE($4,profile_image) WHERE id=$5 RETURNING *',
+    [d.fullName, d.email, d.phone, d.profileImage ?? null, req.user!.id],
   );
-  res.json(publicUser(u));
+  if (req.user!.role === 'tenant' && d.fullName.trim() && d.email.trim() && d.phone.trim()) await awardRewardPoints(req.user!.id,'personal-details','complete',100);
+  const [updatedUser] = await query('SELECT * FROM users WHERE id=$1',[req.user!.id]);
+  res.json(publicUser(updatedUser ?? u));
+}));
+
+r.get('/me/documents', requireAuth, wrap(async (req, res) => {
+  res.json(await query('SELECT id,name,document_type,mime_type,data_url,created_at FROM profile_documents WHERE user_id=$1 ORDER BY created_at DESC', [req.user!.id]));
+}));
+
+r.post('/me/documents', requireAuth, wrap(async (req, res) => {
+  const d = z.object({
+    name: z.string().trim().min(1).max(160), documentType: z.string().trim().min(2).max(60),
+    mimeType: z.enum(['application/pdf','image/jpeg','image/png','image/webp']),
+    dataUrl: z.string().max(700_000).regex(/^data:(application\/pdf|image\/(jpeg|png|webp));base64,[A-Za-z0-9+/=]+$/),
+  }).parse(req.body);
+  if (!d.dataUrl.startsWith(`data:${d.mimeType};base64,`)) return res.status(400).json({ error: 'The file type does not match the selected document.' });
+  const [document] = await query(
+    `INSERT INTO profile_documents (user_id,name,document_type,mime_type,data_url) VALUES ($1,$2,$3,$4,$5)
+     RETURNING id,name,document_type,mime_type,created_at`, [req.user!.id,d.name,d.documentType,d.mimeType,d.dataUrl]);
+  if (req.user!.role === 'tenant') await awardRequiredDocumentPoints(req.user!.id);
+  res.status(201).json(document);
 }));
 
 export default r;

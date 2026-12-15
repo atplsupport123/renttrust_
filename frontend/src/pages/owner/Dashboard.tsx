@@ -9,13 +9,12 @@ export default function OwnerDashboard() {
   const load = () => api('/owner/dashboard').then(setD).catch((e) => setError(e.message));
   useEffect(() => { load(); }, []);
 
-  const approve = async (item: any) => {
-    try { await api(`/owner/${item.kind}/${item.id}/approve`, { method: 'POST', body: {} }); load(); }
+  const review = async (item: any, decision: 'approve' | 'cancel') => {
+    try { await api(`/owner/${item.kind}/${item.id}/${decision}`, { method: 'POST', body: {} }); load(); }
     catch (e: any) { setError(e.message); }
   };
 
   if (!d) return error ? <ErrorNote message={error} /> : <Loading />;
-
   return (
     <>
       <h1 className="text-2xl font-extrabold">Hello, Platform 👋</h1>
@@ -28,19 +27,11 @@ export default function OwnerDashboard() {
         <StatCard label="Pending approvals" value={d.pendingApprovals} icon="⏳" note="Review queue" tone="warn" />
       </div>
       <div className="grid gap-5 lg:grid-cols-3">
-        <section className="card lg:col-span-2">
-          <h2 className="mb-4 font-bold">Platform revenue (₹ lakh)</h2>
-          <BarChart data={d.chart} format={lakh} />
-        </section>
+        <section className="card lg:col-span-2"><h2 className="mb-4 font-bold">Platform revenue (₹ lakh)</h2><BarChart data={d.chart} format={lakh} /></section>
         <section className="card">
           <h2 className="mb-3 font-bold">Approval queue</h2>
           {d.queue.length === 0 && <p className="py-6 text-center text-sm text-ink-soft">You are all caught up.</p>}
-          {d.queue.map((q: any) => (
-            <div key={q.kind + q.id} className="flex items-center justify-between gap-3 border-b border-slate-100 py-3 last:border-0">
-              <div className="min-w-0"><p className="truncate font-semibold">{q.title}</p><p className="text-xs text-ink-soft">{q.by_name}</p></div>
-              <button className="btn-primary !px-3 !py-1.5 !text-xs" onClick={() => approve(q)}>Approve</button>
-            </div>
-          ))}
+          {d.queue.map((q: any) => <div key={q.kind + q.id} className="flex items-center justify-between gap-3 border-b border-slate-100 py-3 last:border-0"><div className="min-w-0"><p className="truncate font-semibold">{q.title}</p><p className="text-xs text-ink-soft">{q.by_name}</p></div><div className="flex shrink-0 gap-2"><button className="btn-primary !px-3 !py-1.5 !text-xs" onClick={() => review(q, 'approve')}>Approve</button><button className="btn-soft !px-3 !py-1.5 !text-xs" onClick={() => review(q, 'cancel')}>Cancel</button></div></div>)}
         </section>
       </div>
     </>

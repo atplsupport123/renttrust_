@@ -2,8 +2,8 @@ import { ReactNode } from 'react';
 import { titleCase } from '../lib/format';
 
 const GOOD = ['paid', 'active', 'verified', 'signed', 'approved', 'available', 'published', 'live on', 'sent', 'resolved'];
-const WARN = ['pending', 'scheduled', 'draft', 'open', 'upcoming', 'awaiting_approval', 'medium'];
-const BAD = ['overdue', 'high', 'failed', 'expired', 'live off'];
+const WARN = ['pending', 'logged', 'due_soon', 'due_today', 'scheduled', 'draft', 'open', 'upcoming', 'awaiting_approval', 'medium'];
+const BAD = ['overdue', 'high', 'failed', 'expired', 'live off', 'rejected'];
 
 export function Badge({ value }: { value: string }) {
   const v = String(value).toLowerCase();
@@ -38,18 +38,49 @@ export function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boo
   );
 }
 
-export function BarChart({ data, format }: { data: { label: string; value: number }[]; format?: (n: number) => string }) {
-  const max = Math.max(...data.map((d) => d.value), 1);
+export function BarChart({ data, format, inverse = false }: { data: { label: string; value: number }[]; format?: (n: number) => string; inverse?: boolean }) {
+  const max = Math.max(...data.map((d) => Number(d.value) || 0), 1);
   return (
     <div className="flex h-56 items-end gap-3 sm:gap-5">
       {data.map((d) => (
-        <div key={d.label} className="flex flex-1 flex-col items-center gap-2" title={format ? format(d.value) : String(d.value)}>
-          <div className="w-full max-w-16 rounded-xl bg-gradient-to-b from-gold to-brand" style={{ height: `${Math.max((d.value / max) * 100, 4)}%` }} />
-          <span className="text-xs text-ink-soft">{d.label}</span>
+        <div key={d.label} className="flex h-full flex-1 flex-col items-center justify-end gap-2" title={format ? format(d.value) : String(d.value)}>
+          <div className="w-full max-w-16 rounded-xl bg-gradient-to-b from-gold to-brand" style={{ height: `${Math.max(((Number(d.value) || 0) / max) * 172, 6)}px` }} />
+          <span className={`text-xs ${inverse ? 'text-white/70' : 'text-ink-soft'}`}>{d.label}</span>
         </div>
       ))}
     </div>
   );
+}
+
+export function CollectionChart({ data }: { data: { label: string; collected: number; pending: number }[] }) {
+  if (!data.length) return <p className="py-10 text-center text-sm text-ink-soft">Rent collection data will appear here.</p>;
+  const width = 760, height = 300, left = 66, right = 20, top = 20, bottom = 48;
+  const plotWidth = width - left - right, plotHeight = height - top - bottom;
+  const maxValue = Math.max(1, ...data.flatMap((d) => [Number(d.collected), Number(d.pending)]));
+  const x = (i: number) => left + (data.length === 1 ? plotWidth / 2 : (i * plotWidth) / (data.length - 1));
+  const y = (value: number) => top + plotHeight - (Number(value) / maxValue) * plotHeight;
+  const points = (key: 'collected' | 'pending') => data.map((d, i) => `${x(i)},${y(d[key])}`).join(' ');
+  const money = (n: number) => n >= 100000 ? `₹${(n / 100000).toFixed(1)}L` : n >= 1000 ? `₹${Math.round(n / 1000)}k` : `₹${Math.round(n)}`;
+
+  return <div>
+    <svg viewBox={`0 0 ${width} ${height}`} className="h-64 w-full overflow-visible" role="img" aria-label="Monthly rent collected compared with pending rent">
+      {[0, 1, 2, 3, 4].map((tick) => {
+        const value = (maxValue * tick) / 4, yy = y(value);
+        return <g key={tick}><line x1={left} x2={width - right} y1={yy} y2={yy} stroke="#e2e8f0" strokeDasharray={tick === 0 ? undefined : '4 5'} /><text x={left - 10} y={yy + 4} textAnchor="end" fontSize="11" fill="#64748b">{money(value)}</text></g>;
+      })}
+      <polyline points={points('collected')} fill="none" stroke="#0f766e" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+      <polyline points={points('pending')} fill="none" stroke="#d99a16" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" strokeDasharray="7 6" />
+      {data.map((d, i) => <g key={d.label}>
+        <circle cx={x(i)} cy={y(d.collected)} r="5" fill="#0f766e" stroke="white" strokeWidth="2"><title>{`${d.label}: collected ${money(d.collected)}`}</title></circle>
+        <circle cx={x(i)} cy={y(d.pending)} r="4.5" fill="#d99a16" stroke="white" strokeWidth="2"><title>{`${d.label}: pending ${money(d.pending)}`}</title></circle>
+        <text x={x(i)} y={height - 14} textAnchor="middle" fontSize="12" fill="#64748b">{d.label}</text>
+      </g>)}
+    </svg>
+    <div className="mt-1 flex flex-wrap gap-5 text-xs font-semibold">
+      <span className="flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full bg-teal-700" />Rent collected</span>
+      <span className="flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full bg-amber-500" />Pending / overdue</span>
+    </div>
+  </div>;
 }
 
 export function PageHeader({ title, subtitle }: { title: string; subtitle?: string }) {
