@@ -1,27 +1,9 @@
 import { query } from '../db/pool';
 import { config } from '../config';
 import { getThirdPartySetting } from './thirdPartySettings';
+import { sendWatiTemplate } from './wati';
 
-type WhatsappConfig = { accountSid: string; authToken: string; from: string; contentSid?: string };
 type ReminderKind = 'due_soon' | 'due_today' | 'overdue' | 'manual';
-
-/** Admin's "whatsapp" third-party setting wins; .env Twilio values are the fallback. */
-async function whatsappConfig(): Promise<WhatsappConfig | null> {
-  const saved = await getThirdPartySetting('whatsapp').catch(() => null);
-  if (saved?.enabled && saved.config.accountSid && saved.config.fromNumber && saved.secrets.authToken) {
-    return { accountSid: String(saved.config.accountSid), authToken: saved.secrets.authToken, from: String(saved.config.fromNumber), contentSid: saved.config.contentSid ? String(saved.config.contentSid) : undefined };
-  }
-  if (config.twilioAccountSid && config.twilioAuthToken && config.twilioWhatsappFrom) {
-    return { accountSid: config.twilioAccountSid, authToken: config.twilioAuthToken, from: config.twilioWhatsappFrom };
-  }
-  return null;
-}
-
-const toWhatsapp = (phone: string) => {
-  const digits = phone.replace(/[^\d+]/g, '');
-  const e164 = /^\d{10}$/.test(digits) ? `+91${digits}` : digits.startsWith('+') ? digits : `+${digits}`;
-  return `whatsapp:${e164}`;
-};
 
 const rupees = (n: number) => `₹${Number(n).toLocaleString('en-IN')}`;
 
@@ -34,31 +16,24 @@ function messageText(kind: ReminderKind, r: any) {
   return `${greeting} a reminder that your ${r.for_label} of ${total} for ${r.property ?? 'your room'} is due on ${due}. You can pay in the Renttrust app.`;
 }
 
-export async function sendWhatsapp(phone: string, text: string, variables?: Record<string, string>) {
-  const wa = await whatsappConfig();
-  if (!wa) {
-    if (config.nodeEnv === 'production') throw new Error('WhatsApp delivery is not configured.');
-    console.info(`[whatsapp] ${toWhatsapp(phone)}: ${text}`);
+export async function sendWhatsapp(phone: string, text: string, variables?: Record<string, string>, kind: ReminderKind = 'due_soon') {
+  const setting = await getThirdPartySetting('wati').catch(() => null);
+  if (!setting?.enabled) {
+    if (config.nodeEnv === 'production') throw new Error('WATI WhatsApp delivery is not configured.');
+    console.info(`[wati disabled] WhatsApp message for ${phone}: ${text}`);
     return { status: 'logged' as const, providerId: null };
   }
-  const form = new URLSearchParams({ To: toWhatsapp(phone), From: wa.from.startsWith('whatsapp:') ? wa.from : `whatsapp:${wa.from}` });
-  // Messages that start a conversation need a WhatsApp-approved template (Twilio Content SID).
-  if (wa.contentSid && variables) { form.set('ContentSid', wa.contentSid); form.set('ContentVariables', JSON.stringify(variables)); }
-  else form.set('Body', text);
-  const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${wa.accountSid}/Messages.json`, {
-    method: 'POST',
-    headers: { Authorization: `Basic ${Buffer.from(`${wa.accountSid}:${wa.authToken}`).toString('base64')}`, 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: form,
-  });
-  const body: any = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.message ?? 'WhatsApp message could not be sent.');
-  return { status: 'sent' as const, providerId: String(body.sid ?? '') };
+  const templateKey = kind === 'due_today' ? 'dueTodayTemplate' : kind === 'overdue' ? 'overdueTemplate' : 'reminderTemplate';
+  const templateName = String(setting.config[templateKey] ?? '');
+  if (!templateName) throw new Error('Add an approved WATI reminder template before sending reminders.');
+  const sent = await sendWatiTemplate(phone, templateName, Object.entries(variables ?? {}).map(([name,value]) => ({ name, value })), String(setting.config.broadcastName ?? 'Renttrust Reminders'));
+  return { status: 'sent' as const, providerId: sent.providerId };
 }
 
 const DUE_SQL = `
   SELECT p.id, p.for_label, p.amount, p.due_on, p.status, p.landlord_id, u.full_name AS tenant_name, u.phone, pr.name AS property,
-         p.amount + CASE WHEN p.status='overdue' AND CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0)
-                         THEN COALESCE(policy.late_fee,0) ELSE 0 END AS total_due,
+         p.amount + COALESCE(p.late_fee_override,CASE WHEN p.status='overdue' AND CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0)
+                         THEN COALESCE(policy.late_fee,0) ELSE 0 END) AS total_due,
          CASE WHEN p.status='overdue' OR p.due_on < CURRENT_DATE THEN 'overdue'
               WHEN p.due_on = CURRENT_DATE THEN 'due_today' ELSE 'due_soon' END AS kind
     FROM payments p
@@ -69,10 +44,11 @@ const DUE_SQL = `
 
 async function sendForRow(row: any, kind: ReminderKind) {
   try {
-    const result = await sendWhatsapp(row.phone, messageText(kind === 'manual' ? row.kind : kind, row), {
+    const effectiveKind = kind === 'manual' ? row.kind as ReminderKind : kind;
+    const result = await sendWhatsapp(row.phone, messageText(effectiveKind, row), {
       1: String(row.tenant_name).split(' ')[0], 2: rupees(row.total_due), 3: row.for_label,
       4: row.due_on ? new Date(row.due_on).toLocaleDateString('en-IN') : '',
-    });
+    }, effectiveKind);
     await query('INSERT INTO payment_reminders (payment_id,kind,status,provider_id) VALUES ($1,$2,$3,$4)', [row.id, kind, result.status, result.providerId]);
     return { paymentId: row.id, status: result.status };
   } catch (error: any) {

@@ -25,8 +25,8 @@ r.post('/razorpay/order', requireAuth, requireRole('tenant'), wrap(async (req, r
 
   const [due] = await query(
     `SELECT p.id, p.amount, p.for_label,
-            CASE WHEN p.status='overdue' AND CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0)
-                 THEN COALESCE(policy.late_fee,0) ELSE 0 END AS late_fee
+            COALESCE(p.late_fee_override,CASE WHEN p.status='overdue' AND CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0)
+                 THEN COALESCE(policy.late_fee,0) ELSE 0 END) AS late_fee
        FROM payments p LEFT JOIN landlord_payment_policies policy ON policy.landlord_id=p.landlord_id
       WHERE p.id=$1 AND p.tenant_id=$2 AND p.removed_at IS NULL AND p.status IN ('overdue','upcoming','pending','failed')`,
     [paymentId, req.user!.id]);

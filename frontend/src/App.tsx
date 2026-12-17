@@ -11,22 +11,29 @@ import Packages from './pages/landlord/Packages';
 import TrustCheck from './pages/landlord/TrustCheck';
 import TenantDashboard from './pages/tenant/Dashboard';
 import TrustScore from './pages/tenant/TrustScore';
+import TenantBills from './pages/tenant/Bills';
 import OwnerDashboard from './pages/owner/Dashboard';
 import StaffDashboard from './pages/owner/StaffDashboard';
 import AuthPage from './pages/public/AuthPage';
 import Onboarding from './pages/public/Onboarding';
-import RoleSelect from './pages/public/RoleSelect';
 import ForgotPasswordPage from './pages/public/ForgotPasswordPage';
 import PaymentGatewaySettings from './pages/owner/PaymentGatewaySettings';
 import ThirdPartySettings from './pages/owner/ThirdPartySettings';
 import BusinessSettings from './pages/owner/BusinessSettings';
 import FloorManagement from './pages/landlord/FloorManagement';
+import LandlordIssues from './pages/landlord/Issues';
 import Documents from './pages/Documents';
 import { useAuth } from './auth/AuthContext';
 import { api } from './lib/api';
 import SocialCallback from './pages/public/SocialCallback';
+import LandingPage from './pages/public/LandingPage';
+import PropertyDetailsPage from './pages/public/PropertyDetailsPage';
+import ServicesPage from './pages/public/ServicesPage';
+import AboutPage from './pages/public/AboutPage';
+import LegalPolicyPage from './pages/public/LegalPolicyPage';
 import Kyc from './pages/Kyc';
 import KycReview from './pages/owner/KycReview';
+import { applyBranding, BrandingContext, DEFAULT_BRANDING, toBranding } from './lib/branding';
 
 function MaintenanceGate({ children }: { children: ReactNode }) {
   const { user } = useAuth();
@@ -38,14 +45,51 @@ function MaintenanceGate({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+const trackedVisitKeys = new Set<string>();
+function WebsiteVisitTracker() {
+  const location = useLocation();
+  useEffect(() => {
+    const { pathname } = location;
+    const pagePath = pathname === '/' ? '/'
+      : pathname.startsWith('/properties/') ? '/properties/detail'
+      : ['/services', '/about', '/login/tenant', '/register/tenant', '/forgot-password/tenant'].includes(pathname) ? pathname : '';
+    if (!pagePath || trackedVisitKeys.has(location.key)) return;
+    trackedVisitKeys.add(location.key);
+    if (trackedVisitKeys.size > 100) trackedVisitKeys.delete(trackedVisitKeys.values().next().value!);
+    try {
+      let visitorId = localStorage.getItem('rt_visitor_id');
+      if (!visitorId) {
+        visitorId = window.crypto.randomUUID();
+        localStorage.setItem('rt_visitor_id', visitorId);
+      }
+      api('/public/visits', { body: { visitorId, pagePath } }).catch(() => undefined);
+    } catch { /* Visit counting is optional when browser storage is disabled. */ }
+  }, [location.key, location.pathname]);
+  return null;
+}
+
 const resourceRoutes = (role: Role) =>
-  RESOURCES[role].map((def) => <Route key={def.path} path={def.path} element={<ResourcePage def={def} />} />);
+  RESOURCES[role].filter((def) => !(role === 'landlord' && def.path === 'issues')).map((def) => <Route key={def.path} path={def.path} element={<ResourcePage def={def} />} />);
 
 export default function App() {
+  const [branding, setBranding] = useState(DEFAULT_BRANDING);
+  useEffect(() => {
+    api<{branding:Record<string,any>}>('/business-settings/public').then((data) => setBranding(toBranding(data.branding ?? {}))).catch(() => undefined);
+  }, []);
+  useEffect(() => { applyBranding(branding); }, [branding]);
   return (
+    <BrandingContext.Provider value={{ branding, setBranding }}>
     <MaintenanceGate>
+    <WebsiteVisitTracker />
     <Routes>
-      <Route path="/" element={<RoleSelect />} />
+      <Route path="/" element={<LandingPage />} />
+      <Route path="/services" element={<ServicesPage />} />
+      <Route path="/about" element={<AboutPage />} />
+      <Route path="/privacy-policy" element={<LegalPolicyPage policyId="privacy" />} />
+      <Route path="/terms-and-conditions" element={<LegalPolicyPage policyId="terms" />} />
+      <Route path="/refund-policy" element={<LegalPolicyPage policyId="refund" />} />
+      <Route path="/disclaimer" element={<LegalPolicyPage policyId="disclaimer" />} />
+      <Route path="/properties/:id" element={<PropertyDetailsPage />} />
       <Route path="/welcome" element={<Onboarding />} />
       <Route path="/login/:role" element={<AuthPage mode="login" />} />
       <Route path="/register/:role" element={<AuthPage mode="register" />} />
@@ -56,6 +100,7 @@ export default function App() {
       <Route path="/landlord" element={<DashboardLayout role="landlord" />}>
         <Route index element={<LandlordDashboard />} />
         {resourceRoutes('landlord')}
+        <Route path="issues" element={<LandlordIssues />} />
         <Route path="trust-check" element={<TrustCheck />} />
         <Route path="packages" element={<Packages />} />
         <Route path="messages" element={<Messages />} />
@@ -71,6 +116,7 @@ export default function App() {
         <Route path="dashboard" element={<TenantDashboard />} />
         {resourceRoutes('tenant')}
         <Route path="trust-score" element={<TrustScore />} />
+        <Route path="bills" element={<TenantBills />} />
         <Route path="documents" element={<Documents role="tenant" />} />
         <Route path="kyc" element={<Kyc />} />
         <Route path="messages" element={<Messages />} />
@@ -90,11 +136,12 @@ export default function App() {
       <Route path="/staff" element={<DashboardLayout role="staff" />}>
         <Route index element={<StaffDashboard />} />
         {resourceRoutes('staff')}
-        <Route path="kyc" element={<KycReview />} />
+        <Route path="kyc" element={<Kyc />} />
       </Route>
 
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
     </MaintenanceGate>
+    </BrandingContext.Provider>
   );
 }

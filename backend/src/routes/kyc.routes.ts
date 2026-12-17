@@ -18,6 +18,65 @@ import { hmacHex, safeEqualHex } from '../services/razorpay';
  */
 const r = Router();
 
+// Admin defines the checklist; portal users submit one file per requested item.
+r.get('/requirements', requireAuth, wrap(async (req, res) => {
+  if (!['tenant','landlord','staff'].includes(req.user!.role)) return res.status(403).json({ error: 'Not available for this role.' });
+  res.json(await query(
+    `SELECT q.id,q.role,q.name,q.description,q.required,
+            s.id AS submission_id,s.status,s.rejection_reason,s.created_at AS submitted,
+            CASE WHEN s.upload_id IS NULL THEN NULL ELSE '/api/uploads/' || s.upload_id END AS file_url
+       FROM kyc_document_requirements q
+       LEFT JOIN LATERAL (SELECT * FROM kyc_document_submissions x WHERE x.requirement_id=q.id AND x.user_id=$1 ORDER BY x.created_at DESC LIMIT 1) s ON true
+      WHERE q.role=$2 AND q.active=true ORDER BY q.created_at`, [req.user!.id, req.user!.role]));
+}));
+
+r.post('/documents', requireAuth, requireRole('tenant','landlord','staff'), wrap(async (req, res) => {
+  const d = z.object({ requirementId: z.string().uuid(), uploadId: z.string().uuid() }).parse(req.body);
+  const [requirement] = await query('SELECT id FROM kyc_document_requirements WHERE id=$1 AND role=$2 AND active=true', [d.requirementId, req.user!.role]);
+  if (!requirement) return res.status(404).json({ error: 'This document is not currently requested.' });
+  if (!(await ownedUpload(d.uploadId, req.user!.id, ['kyc-document']))) return res.status(400).json({ error: 'Upload the document again.' });
+  await query(`INSERT INTO kyc_document_submissions (requirement_id,user_id,upload_id) VALUES ($1,$2,$3)`, [d.requirementId, req.user!.id, d.uploadId]);
+  res.status(201).json({ ok: true });
+}));
+
+r.get('/document-requests', requireAuth, requireRole('owner'), wrap(async (_req, res) => {
+  res.json(await query(`SELECT q.*, (SELECT COUNT(*)::int FROM kyc_document_submissions s WHERE s.requirement_id=q.id) AS submissions FROM kyc_document_requirements q ORDER BY q.role,q.created_at`));
+}));
+r.post('/document-requests', requireAuth, requireRole('owner'), wrap(async (req, res) => {
+  const d = z.object({ role: z.enum(['tenant','landlord','staff']), name: z.string().trim().min(2).max(100), description: z.string().trim().max(300).default(''), required: z.boolean().default(true) }).parse(req.body);
+  const [existing] = await query('SELECT id FROM kyc_document_requirements WHERE role=$1 AND name=$2 ORDER BY created_at LIMIT 1', [d.role,d.name]);
+  const [row] = existing
+    ? await query(`UPDATE kyc_document_requirements SET description=$2,required=$3,active=true WHERE id=$1 RETURNING *`, [existing.id,d.description,d.required])
+    : await query(`INSERT INTO kyc_document_requirements(role,name,description,required) VALUES($1,$2,$3,$4) RETURNING *`, [d.role,d.name,d.description,d.required]);
+  res.status(201).json(row);
+}));
+r.delete('/document-requests/:id', requireAuth, requireRole('owner'), wrap(async (req, res) => {
+  const id = z.string().uuid().parse(req.params.id);
+  await query('UPDATE kyc_document_requirements SET active=false WHERE id=$1', [id]);
+  res.json({ ok: true });
+}));
+r.get('/document-submissions', requireAuth, requireRole('owner'), wrap(async (req, res) => {
+  const status = z.enum(['pending','approved','rejected','all']).default('pending').parse(req.query.status ?? 'pending');
+  res.json(await query(`SELECT s.id,s.status,s.rejection_reason,s.created_at AS submitted,u.full_name AS user,u.email,u.role,q.name AS document_name,q.description,'/api/uploads/'||s.upload_id AS file_url FROM kyc_document_submissions s JOIN users u ON u.id=s.user_id JOIN kyc_document_requirements q ON q.id=s.requirement_id WHERE ($1='all' OR s.status=$1) ORDER BY s.created_at DESC LIMIT 300`, [status]));
+}));
+r.post('/document-submissions/:id/:decision', requireAuth, requireRole('owner'), wrap(async (req, res) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const decision = z.enum(['approve','reject']).parse(req.params.decision);
+  const reason = decision === 'reject' ? z.object({ reason: z.string().trim().min(3).max(300) }).parse(req.body).reason : null;
+  const [row] = await query(`UPDATE kyc_document_submissions SET status=$2,rejection_reason=$3,reviewed_by=$4,reviewed_at=now() WHERE id=$1 AND status='pending' RETURNING id`, [id,decision === 'approve' ? 'approved' : 'rejected',reason,req.user!.id]);
+  if (!row) return res.status(404).json({error:'Submission not found or already reviewed.'});
+  if (decision === 'approve') {
+    await query(`UPDATE users u SET verification='verified'
+      WHERE u.id=(SELECT user_id FROM kyc_document_submissions WHERE id=$1)
+        AND EXISTS (SELECT 1 FROM kyc_document_requirements q WHERE q.role=u.role AND q.active=true AND q.required=true)
+        AND NOT EXISTS (
+          SELECT 1 FROM kyc_document_requirements q WHERE q.role=u.role AND q.active=true AND q.required=true
+            AND NOT EXISTS (SELECT 1 FROM kyc_document_submissions s WHERE s.requirement_id=q.id AND s.user_id=u.id AND s.status='approved')
+        )`, [id]);
+  }
+  res.json({ok:true});
+}));
+
 const DOC_FORMATS: Record<string, { re: RegExp; label: string }> = {
   aadhaar: { re: /^\d{12}$/, label: 'Aadhaar number must be 12 digits.' },
   pan: { re: /^[A-Z]{5}\d{4}[A-Z]$/, label: 'PAN must look like ABCDE1234F.' },

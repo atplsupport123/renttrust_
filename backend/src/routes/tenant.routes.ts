@@ -23,7 +23,7 @@ r.get('/dashboard', wrap(async (req, res) => {
     `SELECT status FROM payments WHERE tenant_id=$1 AND removed_at IS NULL AND status IN ('paid','overdue') ORDER BY created_at DESC`, [id]);
   let streakMonths = 0;
   for (const h of history) { if (h.status !== 'paid') break; streakMonths++; }
-  const [dues] = await query(`SELECT COALESCE(SUM(p.amount + CASE WHEN CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0) THEN COALESCE(policy.late_fee,0) ELSE 0 END),0)::int AS dues FROM payments p LEFT JOIN landlord_payment_policies policy ON policy.landlord_id=p.landlord_id WHERE p.tenant_id=$1 AND p.removed_at IS NULL AND p.status='overdue'`, [id]);
+  const [dues] = await query(`SELECT COALESCE(SUM(p.amount + COALESCE(p.late_fee_override,CASE WHEN CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0) THEN COALESCE(policy.late_fee,0) ELSE 0 END)),0)::int AS dues FROM payments p LEFT JOIN landlord_payment_policies policy ON policy.landlord_id=p.landlord_id WHERE p.tenant_id=$1 AND p.removed_at IS NULL AND p.status='overdue'`, [id]);
   const [open] = await query(`SELECT COUNT(*)::int AS n, MIN(title) AS title FROM issues WHERE tenant_id=$1 AND status<>'resolved'`, [id]);
   const timeline = await query(
     `SELECT for_label AS label, amount, paid_on, mode, status FROM payments WHERE tenant_id=$1 AND removed_at IS NULL ORDER BY created_at DESC LIMIT 6`, [id]);
@@ -92,7 +92,7 @@ r.get('/properties', wrap(async (_req, res) => {
 }));
 
 list('/saved', `
-  SELECT p.id, p.name AS property, p.type, p.city, COALESCE(p.base_rent,0) AS rent
+  SELECT p.id, p.name AS property, p.type, p.city, p.images, COALESCE(p.base_rent,0) AS rent
     FROM saved_properties s JOIN properties p ON p.id=s.property_id WHERE s.tenant_id=$1`);
 
 r.post('/saved/:propertyId', wrap(async (req, res) => {
@@ -102,16 +102,16 @@ r.post('/saved/:propertyId', wrap(async (req, res) => {
 
 list('/payments', `
   SELECT p.id, to_char(COALESCE(p.paid_on, p.created_at),'Mon YYYY') AS month, p.amount, p.mode, p.receipt_no AS receipt, p.status, p.due_on,
-         CASE WHEN p.status='overdue' AND CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0) THEN COALESCE(policy.late_fee,0) ELSE 0 END AS late_fee,
-         p.amount + CASE WHEN p.status='overdue' AND CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0) THEN COALESCE(policy.late_fee,0) ELSE 0 END AS total_due
+         COALESCE(p.late_fee_override,CASE WHEN p.status='overdue' AND CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0) THEN COALESCE(policy.late_fee,0) ELSE 0 END) AS late_fee,
+         p.amount + COALESCE(p.late_fee_override,CASE WHEN p.status='overdue' AND CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0) THEN COALESCE(policy.late_fee,0) ELSE 0 END) AS total_due
     FROM payments p LEFT JOIN landlord_payment_policies policy ON policy.landlord_id=p.landlord_id
    WHERE p.tenant_id=$1 AND p.removed_at IS NULL AND p.status IN ('paid','awaiting_approval','overdue') ORDER BY p.created_at DESC`);
 
 // Unpaid dues the tenant can pay online (Razorpay) or by UPI + screenshot.
 list('/dues', `
   SELECT p.id, p.for_label, p.amount, p.due_on, p.status,
-         CASE WHEN p.status='overdue' AND CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0) THEN COALESCE(policy.late_fee,0) ELSE 0 END AS late_fee,
-         p.amount + CASE WHEN p.status='overdue' AND CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0) THEN COALESCE(policy.late_fee,0) ELSE 0 END AS total_due
+         COALESCE(p.late_fee_override,CASE WHEN p.status='overdue' AND CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0) THEN COALESCE(policy.late_fee,0) ELSE 0 END) AS late_fee,
+         p.amount + COALESCE(p.late_fee_override,CASE WHEN p.status='overdue' AND CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0) THEN COALESCE(policy.late_fee,0) ELSE 0 END) AS total_due
     FROM payments p LEFT JOIN landlord_payment_policies policy ON policy.landlord_id=p.landlord_id
    WHERE p.tenant_id=$1 AND p.removed_at IS NULL AND p.status IN ('overdue','upcoming','pending','failed')
    ORDER BY COALESCE(p.due_on,p.created_at::date)`);
@@ -144,6 +144,26 @@ r.post('/payments', wrap(async (req, res) => {
      RETURNING id`,
     [t.id, req.user!.id, t.landlord_id, d.forLabel, d.amount, d.mode, screenshot, t.move_in]);
   res.status(201).json(p);
+}));
+
+list('/issues', `SELECT id,title AS issue,description,priority,created_at AS raised,status,resolution_note,estimated_resolution_days FROM issues WHERE tenant_id=$1 ORDER BY created_at DESC`);
+r.post('/issues', wrap(async (req,res) => {
+  const d=z.object({title:z.string().trim().min(4).max(160),description:z.string().trim().max(2000).default(''),priority:z.enum(['low','high']).default('low')}).parse(req.body);
+  const [stay]=await query(`SELECT landlord_id FROM tenancies WHERE tenant_id=$1 AND status<>'ended' ORDER BY move_in DESC LIMIT 1`,[req.user!.id]);
+  if(!stay) return res.status(400).json({error:'An active tenancy is required to report an issue.'});
+  const [issue]=await query(`INSERT INTO issues(landlord_id,tenant_id,title,description,priority) VALUES($1,$2,$3,$4,$5) RETURNING id,title AS issue,description,priority,created_at AS raised,status`,[stay.landlord_id,req.user!.id,d.title,d.description,d.priority]);
+  res.status(201).json(issue);
+}));
+r.get('/notices',wrap(async(req,res)=>res.json(await query(`SELECT DISTINCT n.id,n.title AS notice,n.notice_date AS date,n.status FROM notices n JOIN tenancies t ON t.landlord_id=n.landlord_id JOIN properties p ON p.id=t.property_id WHERE t.tenant_id=$1 AND t.status<>'ended' AND n.status='sent' AND (n.audience='All tenants' OR n.audience='Tenant' OR lower(n.audience)=lower(p.type) OR n.audience ILIKE '%tenant%') ORDER BY n.notice_date DESC`,[req.user!.id]))));
+list('/bills', `SELECT id,bill,amount,due_on AS due,status FROM bills WHERE tenant_id=$1 ORDER BY due_on DESC`);
+list('/bill-uploads', `SELECT id,bill_type,'/api/uploads/'||upload_id AS file,created_at AS uploaded FROM tenant_bill_uploads WHERE tenant_id=$1 ORDER BY created_at DESC`);
+r.post('/bill-uploads',wrap(async(req,res)=>{
+  const d=z.object({billType:z.string().trim().min(2).max(50),uploadId:z.string().uuid()}).parse(req.body);
+  const [stay]=await query(`SELECT id,landlord_id FROM tenancies WHERE tenant_id=$1 AND status<>'ended' ORDER BY move_in DESC LIMIT 1`,[req.user!.id]);
+  if(!stay) return res.status(400).json({error:'An active tenancy is required to upload bills.'});
+  if(!(await ownedUpload(d.uploadId,req.user!.id,['document']))) return res.status(400).json({error:'Upload the bill document again.'});
+  const [saved]=await query(`INSERT INTO tenant_bill_uploads(tenant_id,landlord_id,tenancy_id,bill_type,upload_id) VALUES($1,$2,$3,$4,$5) RETURNING id,bill_type,upload_id,created_at AS uploaded`,[req.user!.id,stay.landlord_id,stay.id,d.billType,d.uploadId]);
+  res.status(201).json(saved);
 }));
 
 r.get('/trust-score', wrap(async (req, res) => {

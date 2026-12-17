@@ -40,6 +40,12 @@ npm run apk:debug
 
 The debug APK is written to `frontend/android/app/build/outputs/apk/debug/app-debug.apk`. The checked-in Android build configuration targets the Android emulator API at `http://10.0.2.2:4000/api`; for a physical device or deployment, set `VITE_API_URL` in `frontend/.env.android` to a reachable HTTPS API URL before building.
 
+## Deploy the full website on Render
+
+The root `render.yaml` defines one Node web service, a PostgreSQL database, database migrations, and persistent storage for uploads. The web service serves both the built frontend and `/api`, so the public website uses one URL. In Render, create a Blueprint from this repository and review the paid service and database plans before confirming; the persistent upload disk also has a monthly charge.
+
+During initial setup, provide a private `OWNER_INVITE_CODE` and working SMTP settings. Registration verification and password reset require email delivery in production. After deployment, register the first platform owner with that invite code. Do not run `db:seed` on production; it creates accounts with publicly documented demo passwords and truncates user data.
+
 ## Demo logins (password `Password@123`)
 
 | Role | Email |

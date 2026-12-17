@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
 import { Badge, ErrorNote, Loading, StatCard, Toggle } from '../../components/ui';
 import { api } from '../../lib/api';
@@ -46,7 +45,7 @@ export default function TenantDashboard() {
           <button className="btn-gold" onClick={payNow}>{d.dues > 0 ? `Pay overdue · ${inr(d.dues)}` : 'Pay rent now'}</button>
         </div>
       ) : (
-        <div className="card mb-5 flex flex-wrap items-center justify-between gap-4"><div><p className="font-semibold">No active stay yet</p><p className="text-sm text-ink-soft">Explore live listings and save homes with available rooms.</p></div><Link className="btn-primary" to="/tenant/discover">Find a home</Link></div>
+        <div className="card mb-5"><p className="font-semibold">No active stay yet</p><p className="text-sm text-ink-soft">Your current stay details will appear here once your tenancy is active.</p></div>
       )}
 
       <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-5">

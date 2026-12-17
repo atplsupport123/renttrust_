@@ -36,6 +36,7 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   if (!role || !(role in ROLE_META)) return <Navigate to="/" replace />;
   if (mode === 'register' && role === 'staff') return <Navigate to="/login/staff" replace />;
   const meta = ROLE_META[role];
+  const roleLabel = role === 'tenant' ? 'Customer' : meta.label;
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value });
 
   const submit = async (e: FormEvent) => {
@@ -79,7 +80,7 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
     <main className="grid min-h-screen place-items-center bg-gradient-to-br from-forest-800 to-forest-950 p-4">
       <form onSubmit={submit} className="w-full max-w-md space-y-3.5 rounded-3xl bg-white p-7 shadow-2xl">
         <span className="text-3xl" aria-hidden>{challenge ? '🔐' : meta.icon}</span>
-        <h1 className="text-2xl font-extrabold">{challenge ? 'Verify your account' : `${meta.label} ${mode === 'login' ? 'sign in' : 'registration'}`}</h1>
+        <h1 className="text-2xl font-extrabold">{challenge ? 'Verify your account' : `${roleLabel} ${mode === 'login' ? 'sign in' : 'registration'}`}</h1>
         {challenge ? <>
           <p className="text-sm text-ink-soft">Enter the 6-digit code sent to <strong>{challenge.destination}</strong> by {challenge.channel === 'email' ? 'email' : 'SMS'}.</p>
           {input('code', 'Verification code', 'text', { inputMode: 'numeric', pattern: '\\d{6}', maxLength: 6, autoComplete: 'one-time-code', placeholder: '000000' })}
@@ -113,7 +114,7 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
         </>}
         {error && <ErrorNote message={error} />}
         <button className="btn-primary w-full" disabled={busy}>
-          {busy ? 'Please wait…' : challenge ? 'Verify code and create account' : mode === 'login' ? `Login as ${meta.label}` : 'Send verification code'}
+          {busy ? 'Please wait…' : challenge ? 'Verify code and create account' : mode === 'login' ? `Login as ${roleLabel}` : 'Send verification code'}
         </button>
         {!challenge && (role === 'tenant' || role === 'landlord') && Object.values(social).some(Boolean) && <div className="space-y-2">
           <p className="flex items-center gap-3 text-xs font-semibold text-ink-soft"><span className="h-px flex-1 bg-slate-200" />or continue with<span className="h-px flex-1 bg-slate-200" /></p>

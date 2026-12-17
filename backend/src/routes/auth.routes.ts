@@ -8,6 +8,7 @@ import { config } from '../config';
 import { requireAuth, signToken, wrap } from '../middleware/auth';
 import { awardRequiredDocumentPoints, awardRewardPoints } from '../services/rewards';
 import { getThirdPartySetting } from '../services/thirdPartySettings';
+import { sendWatiTemplate } from '../services/wati';
 
 const r = Router();
 const role = z.enum(['landlord', 'tenant', 'owner', 'staff']);
@@ -32,7 +33,7 @@ const publicUser = (u: any) => ({
   id: u.id, role: u.role, fullName: u.full_name, email: u.email, phone: u.phone, city: u.city, profileImage: u.profile_image ?? '', rewardPoints: u.reward_points ?? 0,
 });
 
-const resetMessage = 'If an account matches that email, password reset instructions will be sent shortly.';
+const resetMessage = 'If an account matches those details, a one-time code will be sent shortly.';
 
 async function smtpConfig() {
   const saved = await getThirdPartySetting('smtp');
@@ -86,6 +87,13 @@ async function sendRegistrationOtp(channel: 'email' | 'phone', destination: stri
   }
 
   if (channel === 'phone') {
+    const wati = await getThirdPartySetting('wati');
+    if (wati?.enabled) {
+      await sendWatiTemplate(destination, String(wati.config.otpTemplate ?? ''), [
+        { name: String(wati.config.otpParamName || '1'), value: code },
+      ], String(wati.config.broadcastName || 'Renttrust OTP'));
+      return;
+    }
     const twoFactor = await getThirdPartySetting('2factor');
     if (twoFactor?.enabled && twoFactor.secrets.apiKey) {
       const phone = /^\d{10}$/.test(destination) ? `+91${destination}` : destination;
@@ -99,19 +107,8 @@ async function sendRegistrationOtp(channel: 'email' | 'phone', destination: stri
     }
   }
 
-  if (channel === 'phone' && config.twilioAccountSid && config.twilioAuthToken && config.twilioFrom) {
-    const to = /^\d{10}$/.test(destination) ? `+91${destination}` : destination;
-    const body = new URLSearchParams({ To: to, From: config.twilioFrom, Body: `Your Renttrust verification code is ${code}. It expires in 10 minutes.` });
-    const auth = Buffer.from(`${config.twilioAccountSid}:${config.twilioAuthToken}`).toString('base64');
-    const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${config.twilioAccountSid}/Messages.json`, {
-      method: 'POST', headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body,
-    });
-    if (!response.ok) throw new Error('Could not send the SMS verification code. Check the SMS provider settings.');
-    return;
-  }
-
   if (config.nodeEnv === 'production') {
-    throw new Error(channel === 'email' ? 'Email OTP delivery is not configured.' : 'SMS OTP delivery is not configured.');
+    throw new Error(channel === 'email' ? 'Email OTP delivery is not configured.' : 'WATI or SMS OTP delivery is not configured.');
   }
   console.info(`[registration OTP] ${channel} ${maskDestination(channel, destination)}: ${code}`);
 }
@@ -205,12 +202,23 @@ r.post('/login', wrap(async (req, res) => {
 }));
 
 r.post('/forgot-password', wrap(async (req, res) => {
-  const d = z.object({ role, email: z.string().email() }).parse(req.body);
-  if (config.nodeEnv === 'production' && !(await smtpConfig())) {
-    return res.status(503).json({ error: 'Password reset email is not configured. Please contact support.' });
-  }
-
-  const [u] = await query('SELECT id FROM users WHERE email = lower($1) AND role = $2', [d.email, d.role]);
+  const d = z.object({
+    role,
+    channel: z.enum(['email', 'phone']),
+    destination: z.string().trim().min(3).max(254),
+  }).superRefine((value, ctx) => {
+    if (value.channel === 'email' && !z.string().email().safeParse(value.destination).success) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Enter a valid email address.', path: ['destination'] });
+    }
+    if (value.channel === 'phone' && !/^\+?[\d\s()-]{10,18}$/.test(value.destination)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Enter a valid mobile number.', path: ['destination'] });
+    }
+  }).parse(req.body);
+  const digits = d.destination.replace(/\D/g, '');
+  const matches = d.channel === 'email'
+    ? await query('SELECT id,email,phone FROM users WHERE email=lower($1) AND role=$2 AND status=$3 LIMIT 2', [d.destination, d.role, 'active'])
+    : await query(`SELECT id,email,phone FROM users WHERE regexp_replace(phone,'[^0-9]','','g')=$1 AND role=$2 AND status=$3 LIMIT 2`, [digits, d.role, 'active']);
+  const u = matches.length === 1 ? matches[0] : null;
   if (!u) return res.json({ message: resetMessage });
 
   const [recent] = await query(
@@ -221,19 +229,19 @@ r.post('/forgot-password', wrap(async (req, res) => {
   if (recent) return res.json({ message: resetMessage });
 
   await query('UPDATE password_reset_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL', [u.id]);
-  const token = randomBytes(32).toString('hex');
+  const token = String(randomInt(100000, 1000000));
   const tokenHash = createHash('sha256').update(token).digest('hex');
   await query(
     `INSERT INTO password_reset_tokens (user_id, role, token_hash, expires_at)
-     VALUES ($1, $2, $3, now() + interval '30 minutes')`,
+     VALUES ($1, $2, $3, now() + interval '10 minutes')`,
     [u.id, d.role, tokenHash],
   );
 
-  const url = `${config.frontendUrl.replace(/\/$/, '')}/reset-password/${d.role}?token=${token}`;
   try {
-    await sendPasswordReset(d.email, url);
+    await sendRegistrationOtp(d.channel, d.channel === 'email' ? u.email : u.phone, token);
   } catch (err) {
-    console.error('Password reset email could not be sent:', err);
+    await query('UPDATE password_reset_tokens SET used_at=now() WHERE user_id=$1 AND token_hash=$2', [u.id, tokenHash]);
+    throw err;
   }
   res.json({ message: resetMessage });
 }));
@@ -241,34 +249,74 @@ r.post('/forgot-password', wrap(async (req, res) => {
 r.post('/reset-password', wrap(async (req, res) => {
   const d = z.object({
     role,
-    token: z.string().min(1),
+    token: z.string().min(1).optional(),
+    otp: z.string().regex(/^\d{6}$/).optional(),
+    channel: z.enum(['email', 'phone']).optional(),
+    destination: z.string().trim().min(3).max(254).optional(),
     password: z.string().min(8, 'Password must be at least 8 characters.'),
     confirmPassword: z.string(),
+  }).refine((v) => Boolean(v.token) !== Boolean(v.otp) && (!v.otp || Boolean(v.channel && v.destination)), {
+    message: 'Enter a reset link token or a six-digit OTP.', path: ['otp'],
   }).refine((v) => v.password === v.confirmPassword, {
     message: 'Passwords do not match.', path: ['confirmPassword'],
   }).parse(req.body);
 
-  const tokenHash = createHash('sha256').update(d.token).digest('hex');
+  if (d.channel === 'email' && d.destination && !z.string().email().safeParse(d.destination).success) {
+    return res.status(400).json({ error: 'Enter a valid email address.' });
+  }
+  if (d.channel === 'phone' && d.destination && !/^\+?[\d\s()-]{10,18}$/.test(d.destination)) {
+    return res.status(400).json({ error: 'Enter a valid mobile number.' });
+  }
+  const suppliedCode = d.otp ?? d.token!;
+  const tokenHash = createHash('sha256').update(suppliedCode).digest('hex');
   const passwordHash = await bcrypt.hash(d.password, 10);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const result = await client.query(
-      `SELECT id, user_id FROM password_reset_tokens
-       WHERE token_hash = $1 AND role = $2 AND used_at IS NULL AND expires_at > now()
-       FOR UPDATE`,
-      [tokenHash, d.role],
-    );
-    const reset = result.rows[0];
+    let reset: any;
+    if (d.otp && d.channel && d.destination) {
+      const digits = d.destination.replace(/\D/g, '');
+      const users = d.channel === 'email'
+        ? await client.query('SELECT id FROM users WHERE email=lower($1) AND role=$2 AND status=$3 LIMIT 2', [d.destination, d.role, 'active'])
+        : await client.query(`SELECT id FROM users WHERE regexp_replace(phone,'[^0-9]','','g')=$1 AND role=$2 AND status=$3 LIMIT 2`, [digits, d.role, 'active']);
+      if (users.rows.length === 1) {
+        const pending = await client.query(
+          `SELECT id,user_id,token_hash,attempts FROM password_reset_tokens
+            WHERE user_id=$1 AND role=$2 AND used_at IS NULL AND expires_at>now()
+            ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, [users.rows[0].id, d.role]);
+        reset = pending.rows[0];
+        if (reset && Number(reset.attempts) >= 5) {
+          await client.query('UPDATE password_reset_tokens SET used_at=now() WHERE id=$1', [reset.id]);
+          reset = null;
+        } else if (reset && reset.token_hash !== tokenHash) {
+          await client.query('UPDATE password_reset_tokens SET attempts=attempts+1 WHERE id=$1', [reset.id]);
+          await client.query('COMMIT');
+          return res.status(400).json({ error: 'This OTP is invalid or has expired. Request a new OTP.' });
+        }
+      }
+    } else {
+      const result = await client.query(
+        `SELECT id, user_id, attempts FROM password_reset_tokens
+         WHERE token_hash = $1 AND role = $2 AND used_at IS NULL AND expires_at > now()
+         FOR UPDATE`,
+        [tokenHash, d.role],
+      );
+      reset = result.rows[0];
+    }
     if (!reset) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'This password reset link is invalid or has expired. Request a new one.' });
+      return res.status(400).json({ error: 'This OTP or password reset link is invalid or has expired. Request a new OTP.' });
+    }
+    if (Number(reset.attempts) >= 5) {
+      await client.query('UPDATE password_reset_tokens SET used_at=now() WHERE id=$1', [reset.id]);
+      await client.query('COMMIT');
+      return res.status(400).json({ error: 'This OTP or password reset link is invalid or has expired. Request a new OTP.' });
     }
 
     const updated = await client.query('UPDATE users SET password_hash = $1 WHERE id = $2', [passwordHash, reset.user_id]);
     if (!updated.rowCount) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'This password reset link is invalid or has expired. Request a new one.' });
+      return res.status(400).json({ error: 'This OTP or password reset link is invalid or has expired. Request a new OTP.' });
     }
     await client.query('UPDATE password_reset_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL', [reset.user_id]);
     await client.query('COMMIT');

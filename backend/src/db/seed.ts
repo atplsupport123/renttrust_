@@ -65,6 +65,12 @@ async function main() {
   await ten(aman, skyline, u201, 21000, 'active', '2026-05-01');
   await ten(sneha, lotus, u203, 7000, 'active', '2026-07-01');
 
+  // Sample tenant-side uploads so Landlord > Tenant Documents has demo records.
+  const samplePdf = 'data:application/pdf;base64,JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCAzMDAgMTYwXSAvUmVzb3VyY2VzIDw8IC9Gb250IDw8IC9GMSA1IDAgUiA+PiA+PiAvQ29udGVudHMgNCAwIFIgPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCAxMjggPj4Kc3RyZWFtCkJUIC9GMSAxNCBUZiAyNSAxMTAgVGQgKFJlbnR0cnVzdCBkZW1vIHRlbmFudCBkb2N1bWVudCkgVGogMCAtMjUgVGQgL0YxIDEwIFRmIChTYW1wbGUgb25seSAtIG5vdCBhIHJlYWwgaWRlbnRpdHkgZG9jdW1lbnQpIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKNSAwIG9iago8PCAvVHlwZSAvRm9udCAvU3VidHlwZSAvVHlwZTEgL0Jhc2VGb250IC9IZWx2ZXRpY2EgPj4KZW5kb2JqCnhyZWYKMCA2CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAwOSAwMDAwMCBuIAowMDAwMDAwMDU4IDAwMDAwIG4gCjAwMDAwMDAxMTUgMDAwMDAgbiAKMDAwMDAwMDI0MSAwMDAwMCBuIAowMDAwMDAwNDIwIDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgNiAvUm9vdCAxIDAgUiA+PgpzdGFydHhyZWYKNDkwCiUlRU9G';
+  await query(`INSERT INTO tenant_documents(tenancy_id,tenant_id,name,document_type,mime_type,data_url) VALUES
+    ($1,$2,'Sample identity document (demo)','Identity proof','application/pdf',$3),
+    ($1,$2,'Sample address proof (demo)','Address proof','application/pdf',$3)`,[tAnanya,ananya,samplePdf]);
+
   // Payment history: Ananya has paid Aug-Nov; others paid this month except Karan.
   const pay = (tenancy: string | null, tenant: string, label: string, amt: number, mode: string, monthsAgo: number, status: string, rc?: string) =>
     query(`INSERT INTO payments (tenancy_id,tenant_id,landlord_id,for_label,amount,mode,paid_on,status,receipt_no,created_at)
@@ -93,7 +99,7 @@ async function main() {
     [rahul, greenNest, campus, skyline, lotus]);
   await query(`INSERT INTO issues (landlord_id,tenant_id,title,priority,status,created_at) VALUES
     ($1,$2,'Water leakage in bathroom','high','open',now()-interval '2 hours'),
-    ($1,$3,'WiFi not working','medium','pending',now()-interval '1 day'),
+    ($1,$3,'WiFi not working','low','pending',now()-interval '1 day'),
     ($1,$4,'Fan repair','low','resolved',now()-interval '3 days')`, [rahul, ananya, priya, divya]);
   await query(`INSERT INTO notices (landlord_id,title,audience,notice_date,status) VALUES
     ($1,'Water supply off 10am-1pm','All tenants',CURRENT_DATE-1,'sent'),
@@ -113,13 +119,15 @@ async function main() {
   await query(`INSERT INTO saved_properties (tenant_id,property_id) SELECT $1, id FROM properties LIMIT 3`, [ananya]);
   await query(`INSERT INTO messages (sender_id,receiver_id,body,created_at) VALUES
     ($1,$2,'Hi, payment will be done today.',now()-interval '1 hour'),($2,$1,'Thanks! Please upload the screenshot.',now()-interval '50 minutes'),
-    ($3,$2,'Thanks!',now()-interval '1 day')`, [karan, rahul, priya]);
+    ($3,$2,'Thanks!',now()-interval '1 day'),
+    ($4,$2,'Hi Rahul, could you please share the latest electricity bill?',now()-interval '35 minutes'),
+    ($2,$4,'Sure, I will upload it here shortly.',now()-interval '20 minutes')`, [karan, rahul, priya, ananya]);
 
   // Owner-side data
-  await query(`INSERT INTO coupons (code,offer,discount_type,discount_value,used,usage_limit,expires_on) VALUES
-    ('WELCOME10','10% off first month','percentage',10,182,500,'2026-12-31'),
-    ('TRUST200','₹200 off for score 80+','fixed',200,64,250,'2027-01-15'),
-    ('FEST50','₹50 off','fixed',50,300,500,'2026-11-10')`);
+  await query(`INSERT INTO coupons (code,offer,discount_type,discount_value,used,usage_limit,expires_on,is_active) VALUES
+    ('WELCOME10','10% off first month','percentage',10,182,500,'2026-12-31',false),
+    ('TRUST200','₹200 off for score 80+','fixed',200,64,250,'2027-01-15',false),
+    ('FEST50','₹50 off','fixed',50,300,500,'2026-11-10',false)`);
   await query(`INSERT INTO refunds (ref_no,user_id,amount,reason) VALUES ('RF-210',$1,2000,'Booking cancelled'),('RF-211',$2,5000,'Duplicate payment')`, [sneha, aman]);
   await query(`INSERT INTO invoices (invoice_no,landlord_id,amount,issued_on,status) VALUES
     ('INV-2026-401',$1,4999,'2026-11-01','paid'),('INV-2026-402',$2,2999,'2026-11-03','pending')`, [rahul, meera]);

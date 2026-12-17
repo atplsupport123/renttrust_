@@ -9,12 +9,22 @@ r.use(requireAuth);
 // Conversation list: one row per counterpart with the latest message.
 r.get('/conversations', wrap(async (req, res) => {
   const rows = await query(
-    `SELECT DISTINCT ON (other.id)
-            other.id AS user_id, other.full_name AS name, m.body AS last_message, m.created_at
-       FROM messages m
-       JOIN users other ON other.id = CASE WHEN m.sender_id = $1 THEN m.receiver_id ELSE m.sender_id END
-      WHERE m.sender_id = $1 OR m.receiver_id = $1
-      ORDER BY other.id, m.created_at DESC`,
+    `WITH contacts AS (
+       SELECT CASE WHEN tenant_id = $1 THEN landlord_id ELSE tenant_id END AS user_id
+         FROM tenancies
+        WHERE (tenant_id = $1 OR landlord_id = $1) AND status = 'active'
+       UNION
+       SELECT CASE WHEN sender_id = $1 THEN receiver_id ELSE sender_id END
+         FROM messages WHERE sender_id = $1 OR receiver_id = $1
+     )
+     SELECT u.id AS user_id, u.full_name AS name, latest.body AS last_message, latest.created_at
+       FROM contacts c JOIN users u ON u.id = c.user_id
+       LEFT JOIN LATERAL (
+         SELECT body, created_at FROM messages
+          WHERE (sender_id = $1 AND receiver_id = u.id) OR (sender_id = u.id AND receiver_id = $1)
+          ORDER BY created_at DESC LIMIT 1
+       ) latest ON true
+      ORDER BY latest.created_at DESC NULLS LAST, u.full_name`,
     [req.user!.id],
   );
   res.json(rows);

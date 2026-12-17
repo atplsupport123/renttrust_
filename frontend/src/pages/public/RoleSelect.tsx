@@ -4,9 +4,11 @@ import { useAuth } from '../../auth/AuthContext';
 import { BarChart } from '../../components/ui';
 import { api } from '../../lib/api';
 import { Role, ROLE_META } from '../../types';
+import { useBranding } from '../../lib/branding';
 
 export default function RoleSelect() {
   const { user } = useAuth();
+  const { branding } = useBranding();
   const [overview, setOverview] = useState<any>(null);
   useEffect(() => { api('/overview').then(setOverview).catch(() => setOverview(null)); }, []);
   if (user) return <Navigate to={`/${user.role}`} replace />;
@@ -16,8 +18,8 @@ export default function RoleSelect() {
     <main className="grid min-h-screen lg:grid-cols-2">
       <section className="flex flex-col justify-between bg-gradient-to-b from-forest-800 to-forest-950 p-8 text-white sm:p-14">
         <div className="flex items-center gap-2.5">
-          <span className="grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-gold to-gold-300 text-xl font-extrabold text-forest-800">R</span>
-          <span className="text-2xl font-extrabold">Renttrust</span>
+          {branding.appLogo && <img src={branding.appLogo} alt="App logo" className="h-10 w-10 rounded-xl object-contain" />}
+          {branding.headerLogo ? <img src={branding.headerLogo} alt={`${branding.companyName} header logo`} className="max-h-12 max-w-48 object-contain" /> : <span className="text-2xl font-extrabold">{branding.companyName}</span>}
         </div>
         <div className="my-16">
           <h1 className="text-5xl font-extrabold leading-[1.05] tracking-tight">Rent with <span className="text-gold">trust.</span><br />Manage with ease.</h1>
@@ -37,7 +39,7 @@ export default function RoleSelect() {
           <h2 className="text-3xl font-extrabold">Welcome back</h2>
           <p className="mb-6 mt-1 text-ink-soft">Choose how you want to sign in</p>
           <div className="space-y-4">
-            {(Object.keys(ROLE_META) as Role[]).map((r) => (
+            {(['landlord', 'tenant'] as Role[]).map((r) => (
               <div key={r} className="card flex items-center gap-4">
                 <span className="grid h-14 w-20 shrink-0 place-items-center rounded-2xl bg-brand-100 text-2xl">{ROLE_META[r].icon}</span>
                 <div className="min-w-0 flex-1"><p className="font-bold">{ROLE_META[r].label} Login</p><p className="text-xs text-ink-soft">{ROLE_META[r].blurb}</p></div>
@@ -47,6 +49,13 @@ export default function RoleSelect() {
                 </div>
               </div>
             ))}
+          </div>
+          <div className="mt-6 border-t border-slate-200 pt-4 text-center">
+            <p className="text-xs text-ink-soft">Platform team?</p>
+            <div className="mt-2 flex justify-center gap-4 text-sm font-semibold">
+              <Link className="text-brand hover:underline" to="/login/owner">Admin login</Link>
+              <Link className="text-brand hover:underline" to="/login/staff">Staff login</Link>
+            </div>
           </div>
         </div>
       </section>

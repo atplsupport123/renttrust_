@@ -66,8 +66,11 @@ export async function ownedUpload(uploadId: string, ownerId: string, purposes: U
  * (or had) the uploader as a tenant or booking guest.
  */
 export async function canReadUpload(upload: any, user: AuthUser) {
-  if (upload.owner_id === user.id || user.role === 'owner' || user.role === 'staff') return true;
+  if (upload.owner_id === user.id || user.role === 'owner') return true;
+  if (user.role === 'staff') return upload.purpose !== 'document';
   if (user.role !== 'landlord') return false;
+  const [tenant] = await query('SELECT role FROM users WHERE id=$1', [upload.owner_id]);
+  if (tenant?.role !== 'tenant') return false;
   if (upload.purpose === 'kyc-document' || upload.purpose === 'kyc-selfie') return false;
   const [link] = await query(
     `SELECT 1 FROM tenancies WHERE landlord_id=$1 AND tenant_id=$2

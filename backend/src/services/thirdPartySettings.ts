@@ -1,13 +1,13 @@
 import { createDecipheriv } from 'crypto';
 import { query } from '../db/pool';
-import { config } from '../config';
+import { paymentEncryptionKey } from '../config';
 
 export type ThirdPartySetting = { enabled: boolean; config: Record<string, any>; secrets: Record<string, string> };
 
 export function decryptSetting(value: string): string {
   const [ivHex, tagHex, encryptedHex] = value.split(':');
-  const key = Buffer.from(config.paymentSettingsEncryptionKey, 'hex');
-  if (key.length !== 32 || !ivHex || !tagHex || !encryptedHex) throw new Error('Third-party settings encryption is unavailable.');
+  const key = paymentEncryptionKey();
+  if (!ivHex || !tagHex || !encryptedHex) throw new Error('Third-party settings encryption is unavailable.');
   const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
   decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
   return Buffer.concat([decipher.update(Buffer.from(encryptedHex, 'hex')), decipher.final()]).toString('utf8');

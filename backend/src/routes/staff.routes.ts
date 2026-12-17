@@ -15,20 +15,33 @@ r.get('/dashboard', wrap(async (_req, res) => {
           + (SELECT COUNT(*) FROM refunds WHERE status='pending')::int
           + (SELECT COUNT(*) FROM users WHERE role='landlord' AND onboarding='pending')::int AS n`);
   const queue = await query(
-    `(SELECT pc.id, 'pending-changes' AS kind, pc.request AS title, u.full_name AS by_name, pc.created_at
+    `(SELECT pc.id, 'pending-changes' AS kind, pc.request AS title, u.full_name AS by_name, pc.created_at,
+             json_build_object('Type', pc.type, 'Request', pc.request, 'Submitted by', u.full_name, 'Submitted', pc.created_at) AS details
         FROM pending_changes pc JOIN users u ON u.id=pc.requested_by WHERE pc.status='pending')
      UNION ALL
-     (SELECT rf.id, 'refunds', 'Refund ' || rf.ref_no, u.full_name, now() FROM refunds rf JOIN users u ON u.id=rf.user_id WHERE rf.status='pending')
+     (SELECT rf.id, 'refunds', 'Refund ' || rf.ref_no, u.full_name, now(),
+             json_build_object('Request', rf.ref_no, 'User', u.full_name, 'Amount', rf.amount, 'Reason', rf.reason) AS details
+        FROM refunds rf JOIN users u ON u.id=rf.user_id WHERE rf.status='pending')
      UNION ALL
-     (SELECT u.id, 'landlords', 'Landlord onboarding', u.full_name, u.created_at FROM users u WHERE u.role='landlord' AND u.onboarding='pending')
+     (SELECT u.id, 'landlords', 'Landlord onboarding', u.full_name, u.created_at,
+             json_build_object('Landlord', u.full_name, 'Email', u.email, 'Phone', u.phone, 'City', u.city,
+                               'Onboarding status', u.onboarding, 'Registered', u.created_at) AS details
+        FROM users u WHERE u.role='landlord' AND u.onboarding='pending')
      ORDER BY created_at DESC LIMIT 5`);
   res.json({ pendingApprovals: pending.n, queue });
 }));
 
-list('/users', `SELECT id, full_name AS name, email, created_at AS joined, verification, status FROM users WHERE role <> 'owner' ORDER BY created_at DESC LIMIT 200`);
+list('/users', `SELECT u.id, u.full_name AS name, u.email, u.created_at AS joined, u.verification, u.status,
+  (SELECT COUNT(*)::int FROM tenant_documents td WHERE td.tenant_id=u.id)
+    + (SELECT COUNT(*)::int FROM uploads up WHERE up.owner_id=u.id AND up.purpose IN ('document','kyc-document','kyc-selfie')) AS documents,
+  COALESCE((SELECT json_agg(json_build_object('id',td.id,'name',td.name,'document_type',td.document_type,'mime_type',td.mime_type,'url',td.data_url,'created_at',td.created_at) ORDER BY td.created_at DESC) FROM tenant_documents td WHERE td.tenant_id=u.id),'[]'::json) AS tenant_documents,
+  COALESCE((SELECT json_agg(json_build_object('id',up.id,'name',up.original_name,'document_type',up.purpose,'mime_type',up.mime_type,'url','/api/uploads/' || up.id,'created_at',up.created_at) ORDER BY up.created_at DESC) FROM uploads up WHERE up.owner_id=u.id AND up.purpose IN ('document','kyc-document','kyc-selfie')),'[]'::json) AS uploaded_files
+  FROM users u WHERE u.role <> 'owner' ORDER BY u.created_at DESC LIMIT 200`);
 
 list('/landlords', `
-  SELECT u.id, u.full_name AS landlord, COUNT(p.id)::int AS properties, COALESCE(s.plan,'None') AS plan, u.onboarding
+  SELECT u.id, u.full_name AS landlord, COUNT(DISTINCT p.id)::int AS properties, COALESCE(s.plan,'None') AS plan, u.onboarding,
+         (SELECT COUNT(*)::int FROM uploads up WHERE up.owner_id=u.id AND up.purpose IN ('document','kyc-document','kyc-selfie')) AS documents,
+         COALESCE((SELECT json_agg(json_build_object('id',up.id,'name',up.original_name,'document_type',up.purpose,'mime_type',up.mime_type,'url','/api/uploads/' || up.id,'created_at',up.created_at) ORDER BY up.created_at DESC) FROM uploads up WHERE up.owner_id=u.id AND up.purpose IN ('document','kyc-document','kyc-selfie')),'[]'::json) AS uploaded_files
     FROM users u LEFT JOIN properties p ON p.landlord_id=u.id LEFT JOIN subscriptions s ON s.landlord_id=u.id
    WHERE u.role='landlord' GROUP BY u.id, s.plan ORDER BY u.created_at DESC`);
 
@@ -77,7 +90,7 @@ const STAFF_EDITABLE: Record<string, { table: string; fields: Record<string, str
   portfolio: { table: 'properties', fields: { property: 'name', type: 'type' } },
   payments: { table: 'payments', fields: { gateway: 'gateway', amount: 'amount', status: 'status' } },
   refunds: { table: 'refunds', fields: { amount: 'amount', reason: 'reason' }, where: "status='pending'" },
-  coupons: { table: 'coupons', fields: { code: 'code', offer: 'offer', description: 'description', active: 'is_active', discount_type: 'discount_type', discount_value: 'discount_value', minimum_purchase_amount: 'minimum_purchase_amount', usage_limit: 'usage_limit', per_user_limit: 'per_user_limit', expires: 'expires_on' } },
+  coupons: { table: 'coupons', fields: { code: 'code', offer: 'offer', description: 'description', discount_type: 'discount_type', discount_value: 'discount_value', minimum_purchase_amount: 'minimum_purchase_amount', usage_limit: 'usage_limit', per_user_limit: 'per_user_limit', expires: 'expires_on' } },
   invoices: { table: 'invoices', fields: { invoice: 'invoice_no', amount: 'amount', date: 'issued_on', status: 'status' } },
   blogs: { table: 'blogs', fields: { title: 'title', author: 'author', body: 'body' } },
   chats: { table: 'support_chats', fields: { last_message: 'last_message', status: 'status' } },

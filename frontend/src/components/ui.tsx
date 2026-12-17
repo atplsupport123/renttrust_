@@ -101,7 +101,11 @@ export function Empty({ title, hint }: { title: string; hint?: string }) {
   );
 }
 
-export const Loading = () => <p className="py-12 text-center text-sm text-ink-soft" role="status">Loading…</p>;
+export const Loading = () => {
+  const gif = typeof document === 'undefined' ? '' : document.documentElement.dataset.loadingGif;
+  return gif ? <div className="grid place-items-center py-8" role="status"><img src={gif} alt="Loading…" className="max-h-24 max-w-32 object-contain" /></div>
+    : <p className="py-12 text-center text-sm text-ink-soft" role="status">Loading…</p>;
+};
 export const ErrorNote = ({ message }: { message: string }) => (
   <p className="rounded-xl bg-red-50 p-3 text-sm font-medium text-red-700" role="alert">{message}</p>
 );

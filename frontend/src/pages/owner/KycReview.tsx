@@ -1,101 +1,30 @@
-import { useEffect, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import { Badge, ErrorNote, Loading, PageHeader } from '../../components/ui';
 import { api, fileLink } from '../../lib/api';
 import { titleCase } from '../../lib/format';
 
-const DOC_LABELS: Record<string, string> = { aadhaar: 'Aadhaar', pan: 'PAN', passport: 'Passport', driving_licence: 'Driving licence', voter_id: 'Voter ID' };
-
-interface KycRow {
-  id: string; user: string; role: string; email: string; document_type: string; document_number: string;
-  name_on_document: string; date_of_birth: string | null; status: string; rejection_reason: string | null; submitted: string;
-  front_url: string; back_url: string | null; selfie_url: string | null;
-}
-
-/** Shows a stored ID file. Uses a short-lived signed link because <img> cannot send the login token. */
-function FilePreview({ url, label }: { url: string; label: string }) {
-  const [src, setSrc] = useState('');
-  const [isPdf, setIsPdf] = useState(false);
-  useEffect(() => {
-    let live = true;
-    fileLink(url).then(async (signed) => {
-      const head = await fetch(signed, { method: 'HEAD' }).catch(() => null);
-      if (!live) return;
-      setIsPdf(head?.headers.get('content-type') === 'application/pdf');
-      setSrc(signed);
-    }).catch(() => undefined);
-    return () => { live = false; };
-  }, [url]);
-  if (!src) return <div className="grid h-40 place-items-center rounded-xl bg-slate-100 text-xs text-ink-soft">Loading {label.toLowerCase()}…</div>;
-  return <a href={src} target="_blank" rel="noreferrer" className="block">
-    {isPdf ? <div className="grid h-40 place-items-center rounded-xl bg-slate-100 text-sm font-bold">📄 Open {label} (PDF)</div>
-      : <img src={src} alt={label} className="h-40 w-full rounded-xl border border-slate-200 object-cover" />}
-    <span className="mt-1 block text-xs text-ink-soft">{label} · open full size</span>
-  </a>;
-}
+type Requirement={id:string;role:string;name:string;description:string;required:boolean;active:boolean};
+type Submission={id:string;status:string;rejection_reason:string|null;submitted:string;user:string;email:string;role:string;document_name:string;description:string;file_url:string};
+function Preview({url}:{url:string}) { const [src,setSrc]=useState(''); const [pdf,setPdf]=useState(false); useEffect(()=>{let live=true;fileLink(url).then(async link=>{const h=await fetch(link,{method:'HEAD'}).catch(()=>null);if(live){setPdf(h?.headers.get('content-type')==='application/pdf');setSrc(link);}}).catch(()=>{});return()=>{live=false;};},[url]); return !src?<div className="grid h-36 place-items-center rounded-xl bg-slate-100 text-xs">Loading file…</div>:<a href={src} target="_blank" rel="noreferrer">{pdf?<div className="grid h-36 place-items-center rounded-xl bg-slate-100 font-bold">Open PDF</div>:<img src={src} className="h-36 w-full rounded-xl object-cover"/>}<span className="text-xs text-ink-soft">Open full size</span></a>; }
 
 export default function KycReview() {
-  const [status, setStatus] = useState('pending');
-  const [rows, setRows] = useState<KycRow[] | null>(null);
-  const [rejecting, setRejecting] = useState<string | null>(null);
-  const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-
-  const load = () => { setRows(null); api<KycRow[]>(`/kyc/requests?status=${status}`).then(setRows).catch((e) => setError(e.message)); };
-  useEffect(load, [status]);
-
-  const decide = async (row: KycRow, approve: boolean) => {
-    setBusy(row.id); setError(''); setNotice('');
-    try {
-      await api(`/kyc/requests/${row.id}/${approve ? 'approve' : 'reject'}`, { body: approve ? {} : { reason } });
-      setNotice(`${row.user}'s KYC ${approve ? 'approved' : 'rejected'}.`);
-      setRejecting(null); setReason(''); load();
-    } catch (e: any) { setError(e.message); } finally { setBusy(null); }
-  };
-
-  return <>
-    <PageHeader title="KYC review" subtitle="Check tenant and landlord IDs. Approving marks the account as verified." />
-    <div className="mb-4 flex flex-wrap gap-2">
-      {['pending', 'approved', 'rejected', 'all'].map((s) => <button key={s} className={s === status ? 'btn-primary !py-2' : 'btn-soft !py-2'} onClick={() => setStatus(s)}>{titleCase(s)}</button>)}
-    </div>
-    {error && <div className="mb-4"><ErrorNote message={error} /></div>}
-    {notice && <p className="mb-4 rounded-xl bg-emerald-50 p-3 text-sm font-medium text-emerald-800" role="status">{notice}</p>}
-    {!rows ? <Loading /> : rows.length === 0 ? <div className="card py-10 text-center"><p className="font-bold">{status === 'pending' ? 'No KYC requests waiting' : 'Nothing here'}</p><p className="mt-1 text-sm text-ink-soft">New submissions appear here as users send them.</p></div> :
-      <div className="grid gap-4 lg:grid-cols-2">{rows.map((row) => <article key={row.id} className="card space-y-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-extrabold">{row.user} <span className="text-xs font-semibold text-ink-soft">· {titleCase(row.role)}</span></h2>
-            <p className="text-sm text-ink-soft">{row.email}</p>
-          </div>
-          <Badge value={row.status} />
-        </div>
-        <dl className="grid grid-cols-2 gap-2 text-sm">
-          <div><dt className="text-xs text-ink-soft">ID</dt><dd className="font-semibold">{DOC_LABELS[row.document_type] ?? titleCase(row.document_type)} · {row.document_number}</dd></div>
-          <div><dt className="text-xs text-ink-soft">Name on ID</dt><dd className="font-semibold">{row.name_on_document}</dd></div>
-          <div><dt className="text-xs text-ink-soft">Date of birth</dt><dd className="font-semibold">{row.date_of_birth ? new Date(row.date_of_birth).toLocaleDateString('en-IN') : '—'}</dd></div>
-          <div><dt className="text-xs text-ink-soft">Submitted</dt><dd className="font-semibold">{new Date(row.submitted).toLocaleString('en-IN')}</dd></div>
-        </dl>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <FilePreview url={row.front_url} label="Front" />
-          {row.back_url && <FilePreview url={row.back_url} label="Back" />}
-          {row.selfie_url && <FilePreview url={row.selfie_url} label="Selfie" />}
-        </div>
-        {row.rejection_reason && <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">Reason: {row.rejection_reason}</p>}
-        {row.status === 'pending' && (rejecting === row.id
-          ? <div className="space-y-2">
-              <label className="block text-sm font-semibold">Why is it rejected? The user will see this.
-                <input className="input mt-1" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="For example: photo is blurry, name does not match" maxLength={300} autoFocus />
-              </label>
-              <div className="flex gap-2">
-                <button className="rounded-xl bg-red-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50" disabled={busy === row.id || reason.trim().length < 3} onClick={() => decide(row, false)}>Reject</button>
-                <button className="btn-soft" onClick={() => { setRejecting(null); setReason(''); }}>Back</button>
-              </div>
-            </div>
-          : <div className="flex gap-2">
-              <button className="btn-primary" disabled={busy === row.id} onClick={() => decide(row, true)}>{busy === row.id ? 'Saving…' : 'Approve'}</button>
-              <button className="btn-soft" disabled={busy === row.id} onClick={() => { setRejecting(row.id); setReason(''); }}>Reject…</button>
-            </div>)}
-      </article>)}</div>}
+  const [tab,setTab]=useState<'review'|'setup'>('review'); const [status,setStatus]=useState('pending');
+  const [rows,setRows]=useState<Submission[]|null>(null); const [requirements,setRequirements]=useState<Requirement[]|null>(null);
+  const [role,setRole]=useState('tenant');const [name,setName]=useState('');const [description,setDescription]=useState('');const [required,setRequired]=useState(true);
+  const [rejecting,setRejecting]=useState('');const [reason,setReason]=useState('');const [busy,setBusy]=useState('');const [error,setError]=useState('');const [notice,setNotice]=useState('');
+  const loadRows=()=>{setRows(null);api<Submission[]>(`/kyc/document-submissions?status=${status}`).then(setRows).catch(e=>setError(e.message));};
+  const loadReq=()=>{setRequirements(null);api<Requirement[]>('/kyc/document-requests').then(setRequirements).catch(e=>setError(e.message));};
+  useEffect(()=>{loadRows();},[status]);useEffect(()=>{loadReq();},[]);
+  const decide=async(row:Submission,approve:boolean)=>{setBusy(row.id);setError('');try{await api(`/kyc/document-submissions/${row.id}/${approve?'approve':'reject'}`,{body:approve?{}:{reason}});setNotice(`${row.user}: document ${approve?'approved':'rejected'}.`);setRejecting('');setReason('');loadRows();}catch(e:any){setError(e.message);}finally{setBusy('');}};
+  const add=async(e:FormEvent)=>{e.preventDefault();setBusy('new');setError('');try{await api('/kyc/document-requests',{body:{role,name,description,required}});setName('');setDescription('');setNotice('Document added to the portal checklist.');loadReq();}catch(e:any){setError(e.message);}finally{setBusy('');}};
+  const remove=async(item:Requirement)=>{setBusy(item.id);try{await api(`/kyc/document-requests/${item.id}`,{method:'DELETE'});setNotice('Document removed from the active checklist.');loadReq();}catch(e:any){setError(e.message);}finally{setBusy('');}};
+  return <><PageHeader title="KYC documents" subtitle="Set document requirements for each portal and review submitted files."/>
+    <div className="mb-4 flex gap-2"><button className={tab==='review'?'btn-primary !py-2':'btn-soft !py-2'} onClick={()=>setTab('review')}>Submissions</button><button className={tab==='setup'?'btn-primary !py-2':'btn-soft !py-2'} onClick={()=>setTab('setup')}>Document setup</button></div>
+    {error&&<div className="mb-4"><ErrorNote message={error}/></div>}{notice&&<p className="mb-4 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
+    {tab==='setup'?<>
+      <form onSubmit={add} className="card mb-5 grid gap-3 sm:grid-cols-2"><h2 className="font-bold sm:col-span-2">Request a document</h2><label className="text-sm font-semibold">Portal<select className="input mt-1" value={role} onChange={e=>setRole(e.target.value)}><option value="tenant">Tenant</option><option value="landlord">Landlord</option><option value="staff">Staff</option></select></label><label className="text-sm font-semibold">Document name<input className="input mt-1" required maxLength={100} value={name} onChange={e=>setName(e.target.value)} placeholder="Government ID"/></label><label className="text-sm font-semibold sm:col-span-2">Instructions (optional)<input className="input mt-1" maxLength={300} value={description} onChange={e=>setDescription(e.target.value)} placeholder="Upload both sides as a clear image or PDF"/></label><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={required} onChange={e=>setRequired(e.target.checked)}/> Required document</label><div><button className="btn-primary" disabled={busy==='new'}>{busy==='new'?'Saving…':'Add to checklist'}</button></div></form>
+      {!requirements?<Loading/>:<div className="card overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b text-ink-soft"><th className="p-3">Portal</th><th className="p-3">Document</th><th className="p-3">Instructions</th><th className="p-3">Type</th><th className="p-3"></th></tr></thead><tbody>{requirements.filter(x=>x.active).map(x=><tr key={x.id} className="border-b last:border-0"><td className="p-3">{titleCase(x.role)}</td><td className="p-3 font-semibold">{x.name}</td><td className="p-3">{x.description||'—'}</td><td className="p-3">{x.required?'Required':'Optional'}</td><td className="p-3"><button className="text-red-600" disabled={busy===x.id} onClick={()=>remove(x)}>Remove</button></td></tr>)}</tbody></table>{requirements.filter(x=>x.active).length===0&&<p className="p-6 text-center text-ink-soft">No requested documents yet.</p>}</div>}
+    </>:<><div className="mb-4 flex flex-wrap gap-2">{['pending','approved','rejected','all'].map(s=><button key={s} className={s===status?'btn-primary !py-2':'btn-soft !py-2'} onClick={()=>setStatus(s)}>{titleCase(s)}</button>)}</div>
+      {!rows?<Loading/>:rows.length===0?<div className="card py-10 text-center font-bold">No {status==='pending'?'documents waiting for review':'submissions here'}.</div>:<div className="grid gap-4 lg:grid-cols-2">{rows.map(row=><article key={row.id} className="card space-y-4"><div className="flex justify-between gap-3"><div><h2 className="font-extrabold">{row.user} · {titleCase(row.role)}</h2><p className="text-sm text-ink-soft">{row.email}</p></div><Badge value={row.status}/></div><div><p className="font-bold">{row.document_name}</p><p className="text-sm text-ink-soft">{row.description}</p><p className="mt-1 text-xs text-ink-soft">Submitted {new Date(row.submitted).toLocaleString('en-IN')}</p></div><Preview url={row.file_url}/>{row.rejection_reason&&<p className="rounded-xl bg-amber-50 p-3 text-sm">Reason: {row.rejection_reason}</p>}{row.status==='pending'&&(rejecting===row.id?<div className="space-y-2"><label className="block text-sm font-semibold">Reason<input className="input mt-1" value={reason} onChange={e=>setReason(e.target.value)} maxLength={300}/></label><div className="flex gap-2"><button className="btn-primary !bg-red-600" disabled={busy===row.id||reason.trim().length<3} onClick={()=>decide(row,false)}>Reject</button><button className="btn-soft" onClick={()=>setRejecting('')}>Back</button></div></div>:<div className="flex gap-2"><button className="btn-primary" disabled={busy===row.id} onClick={()=>decide(row,true)}>Approve</button><button className="btn-soft" disabled={busy===row.id} onClick={()=>{setRejecting(row.id);setReason('');}}>Reject</button></div>)}</article>)}</div>}</>}
   </>;
 }

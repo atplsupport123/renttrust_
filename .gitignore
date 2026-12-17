@@ -12,3 +12,4 @@ frontend/android/.gradle/
 # Local archives and build artifacts
 *.zip
 *.apk
+!frontend/public/downloads/renttrust-android.apk

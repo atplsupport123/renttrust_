@@ -3,9 +3,10 @@ import { createCipheriv, randomBytes } from 'crypto';
 import { z } from 'zod';
 import { pool, query } from '../db/pool';
 import { requireAuth, requireRole, wrap } from '../middleware/auth';
-import { config } from '../config';
+import { config, paymentEncryptionKey } from '../config';
 import { awardRewardPoints } from '../services/rewards';
 import { sendManualReminder } from '../services/reminders';
+import { ownedUpload } from '../services/uploads';
 
 const r = Router();
 r.use(requireAuth, requireRole('landlord'));
@@ -20,8 +21,7 @@ const propertyLogoSchema = z.string().max(220_000).regex(/^data:image\/(jpeg|png
 const foodMenuSchema = z.string().max(360_000).regex(/^(data:application\/pdf;base64,[A-Za-z0-9+/=]+|data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+)$/).or(z.literal('')).optional();
 
 const encryptGatewayCredential = (value: string) => {
-  const key = Buffer.from(config.paymentSettingsEncryptionKey, 'hex');
-  if (key.length !== 32) throw new Error('PAYMENT_SETTINGS_ENCRYPTION_KEY must be a 32-byte hexadecimal key.');
+  const key = paymentEncryptionKey();
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
@@ -296,7 +296,7 @@ r.patch('/bookings/:id/approve', wrap(async (req, res) => {
 list('/check-ins', `
   SELECT t.id, u.full_name AS tenant, un.label AS room, t.move_in AS check_in, t.kyc_status AS kyc, t.agreement
     FROM tenancies t JOIN users u ON u.id=t.tenant_id JOIN units un ON un.id=t.unit_id
-   WHERE t.landlord_id=$1 AND t.move_in >= CURRENT_DATE - 30 ORDER BY t.move_in`);
+   WHERE t.landlord_id=$1 ORDER BY t.move_in DESC`);
 
 list('/available', `
   SELECT un.id, p.name AS property, p.type, un.label AS unit, un.rent, un.floor, un.room_type, un.bed_statuses,
@@ -345,27 +345,70 @@ list('/documents', `
    WHERE t.landlord_id=$1
    ORDER BY d.created_at DESC`);
 
+r.get('/documents/mine', wrap(async (req, res) => {
+  res.json(await query(`
+    SELECT id, original_name AS name, 'Document' AS document_type, purpose, mime_type, created_at, '/api/uploads/' || id AS data_url
+      FROM uploads
+     WHERE owner_id=$1 AND purpose='document'
+     ORDER BY created_at DESC`, [req.user!.id]));
+}));
+
+r.post('/documents', wrap(async (req, res) => {
+  const d = z.object({
+    uploadId: z.string().uuid(),
+    name: z.string().trim().min(1).max(160),
+    documentType: z.string().trim().min(2).max(60),
+  }).parse(req.body);
+  if (!(await ownedUpload(d.uploadId, req.user!.id, ['document']))) {
+    return res.status(400).json({ error: 'Upload the document again.' });
+  }
+  res.status(201).json({
+    id: d.uploadId,
+    name: d.name,
+    document_type: d.documentType,
+  });
+}));
+
 list('/issues', `
-  SELECT i.id, i.title AS issue, u.full_name AS tenant, i.priority, i.created_at AS raised, i.status
+  SELECT i.id, i.title AS issue, i.description, u.full_name AS tenant, i.priority, i.created_at AS raised, i.status,
+         i.resolution_note, i.estimated_resolution_days
     FROM issues i JOIN users u ON u.id=i.tenant_id WHERE i.landlord_id=$1 ORDER BY i.created_at DESC`);
 
 r.patch('/issues/:id', wrap(async (req, res) => {
-  const { status } = z.object({ status: z.enum(['open', 'pending', 'resolved']) }).parse(req.body);
-  const [i] = await query('UPDATE issues SET status=$1 WHERE id=$2 AND landlord_id=$3 RETURNING id,status', [status, req.params.id, req.user!.id]);
+  const d = z.object({
+    status: z.enum(['open', 'pending', 'resolved']),
+    resolutionNote: z.string().trim().max(1000).default(''),
+    estimatedResolutionDays: z.number().int().min(1).max(365).nullable().default(null),
+  }).parse(req.body);
+  const [i] = await query(
+    `UPDATE issues SET status=$1,resolution_note=$2,estimated_resolution_days=$3
+      WHERE id=$4 AND landlord_id=$5 RETURNING id,status,resolution_note,estimated_resolution_days`,
+    [d.status, d.resolutionNote, d.status === 'resolved' ? null : d.estimatedResolutionDays, req.params.id, req.user!.id]);
   i ? res.json(i) : res.status(404).json({ error: 'Issue not found.' });
 }));
 
-list('/notices', `SELECT id, title AS notice, audience, notice_date AS date, status FROM notices WHERE landlord_id=$1 ORDER BY notice_date DESC`);
+list('/notices', `SELECT id, title, title AS notice, audience, notice_date AS date, status FROM notices WHERE landlord_id=$1 ORDER BY notice_date DESC`);
 
 r.post('/notices', wrap(async (req, res) => {
   const d = z.object({
     title: z.string().min(3), audience: z.string().default('All tenants'),
-    status: z.enum(['draft', 'scheduled', 'sent']).default('draft'), date: z.string().optional(),
+    status: z.enum(['draft', 'scheduled', 'sent']).default('sent'), date: z.string().optional(),
   }).parse(req.body);
   const [n] = await query(
     `INSERT INTO notices (landlord_id,title,audience,status,notice_date) VALUES ($1,$2,$3,$4,COALESCE($5::date,CURRENT_DATE)) RETURNING *`,
     [req.user!.id, d.title, d.audience, d.status, d.date ?? null]);
   res.status(201).json(n);
+}));
+
+r.patch('/notices/:id', wrap(async (req,res) => {
+  const d=z.object({title:z.string().trim().min(3).max(160),audience:z.string().trim().min(1).max(120),date:z.string().min(1),status:z.enum(['draft','scheduled','sent'])}).parse(req.body);
+  const [notice]=await query(`UPDATE notices SET title=$1,audience=$2,notice_date=$3::date,status=$4 WHERE id=$5 AND landlord_id=$6 RETURNING id`,[d.title,d.audience,d.date,d.status,req.params.id,req.user!.id]);
+  notice ? res.json(notice) : res.status(404).json({error:'Notice not found.'});
+}));
+
+r.delete('/notices/:id', wrap(async (req,res) => {
+  const [notice]=await query(`DELETE FROM notices WHERE id=$1 AND landlord_id=$2 RETURNING id`,[req.params.id,req.user!.id]);
+  notice ? res.json({ok:true}) : res.status(404).json({error:'Notice not found.'});
 }));
 
 list('/checkouts', `
@@ -374,11 +417,14 @@ list('/checkouts', `
    WHERE t.landlord_id=$1 AND t.checkout_date IS NOT NULL ORDER BY t.checkout_date`);
 
 list('/payments', `
-  SELECT p.id, COALESCE(u.full_name, p.guest_name) AS tenant, p.for_label AS "for", p.amount, p.paid_on AS date, p.due_on, p.status,
-         CASE WHEN p.status='overdue' AND CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0) THEN COALESCE(policy.late_fee,0) ELSE 0 END AS late_fee,
-         p.amount + CASE WHEN p.status='overdue' AND CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0) THEN COALESCE(policy.late_fee,0) ELSE 0 END AS total_due
+  SELECT p.id, COALESCE(u.full_name, p.guest_name) AS tenant, p.for_label AS "for", p.amount, p.paid_on AS date, p.due_on, p.status, p.late_fee_override,
+         COALESCE(p.late_fee_override, CASE WHEN p.status='overdue' AND CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0) THEN COALESCE(policy.late_fee,0) ELSE 0 END) AS late_fee,
+         CASE WHEN p.late_fee_override IS NOT NULL THEN p.late_fee_applied_on
+              WHEN policy.late_fee > 0 AND p.status IN ('upcoming','pending','overdue')
+              THEN COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0)+1 ELSE NULL END AS late_fee_date,
+         p.amount + COALESCE(p.late_fee_override, CASE WHEN p.status='overdue' AND CURRENT_DATE > COALESCE(p.due_on,p.created_at::date)+COALESCE(policy.grace_days,0) THEN COALESCE(policy.late_fee,0) ELSE 0 END) AS total_due
     FROM payments p LEFT JOIN users u ON u.id=p.tenant_id LEFT JOIN landlord_payment_policies policy ON policy.landlord_id=p.landlord_id
-   WHERE p.landlord_id=$1 AND p.removed_at IS NULL AND p.status IN ('paid','overdue') ORDER BY p.created_at DESC`);
+   WHERE p.landlord_id=$1 AND p.removed_at IS NULL ORDER BY p.created_at DESC`);
 
 r.get('/late-fee-policy', wrap(async (req, res) => {
   const [policy] = await query('SELECT late_fee,grace_days FROM landlord_payment_policies WHERE landlord_id=$1', [req.user!.id]);
@@ -408,6 +454,17 @@ r.delete('/payments/:id', wrap(async (req, res) => {
     `UPDATE payments SET removed_at=now()
       WHERE id=$1 AND landlord_id=$2 AND removed_at IS NULL RETURNING id`, [req.params.id,req.user!.id]);
   payment ? res.json({ ok: true }) : res.status(404).json({ error: 'Payment not found or already removed.' });
+}));
+
+r.put('/payments/:id/late-fee', wrap(async (req, res) => {
+  const id = z.string().uuid().parse(req.params.id);
+  const { amount } = z.object({ amount: z.number().int().min(0).max(100000).nullable() }).parse(req.body);
+  const [payment] = await query(
+    `UPDATE payments SET late_fee_override=$3::int,
+       late_fee_applied_on=CASE WHEN $3::int IS NULL OR $3::int=0 THEN NULL ELSE CURRENT_DATE END
+      WHERE id=$1 AND landlord_id=$2 AND removed_at IS NULL AND status IN ('upcoming','pending','overdue')
+      RETURNING id,late_fee_override,late_fee_applied_on`, [id,req.user!.id,amount]);
+  payment ? res.json(payment) : res.status(404).json({ error: 'Unpaid payment not found.' });
 }));
 
 list('/invoices', `
@@ -450,20 +507,36 @@ list('/reminders', `
    WHERE p.landlord_id=$1 ORDER BY r.sent_at DESC LIMIT 200`);
 
 list('/expenses', `
-  SELECT e.id, e.category, p.name AS property, e.amount, e.spent_on AS date
+  SELECT e.id, e.property_id, e.category, p.name AS property, e.amount, e.spent_on AS date
     FROM expenses e JOIN properties p ON p.id=e.property_id WHERE e.landlord_id=$1 ORDER BY e.spent_on DESC`);
 
 r.post('/expenses', wrap(async (req, res) => {
-  const d = z.object({ propertyId: z.string().uuid(), category: z.string().min(2), amount: z.number().int().positive() }).parse(req.body);
+  const d = z.object({ propertyId: z.string().uuid(), category: z.string().min(2), amount: z.number().int().positive(), date: z.string().optional() }).parse(req.body);
   const [e] = await query(
-    `INSERT INTO expenses (landlord_id,property_id,category,amount) VALUES ($1,$2,$3,$4) RETURNING *`,
-    [req.user!.id, d.propertyId, d.category, d.amount]);
+    `INSERT INTO expenses (landlord_id,property_id,category,amount,spent_on) VALUES ($1,$2,$3,$4,COALESCE($5::date,CURRENT_DATE)) RETURNING *`,
+    [req.user!.id, d.propertyId, d.category, d.amount,d.date ?? null]);
   res.status(201).json(e);
 }));
 
+r.put('/expenses/:id', wrap(async (req,res) => {
+  const d=z.object({propertyId:z.string().uuid(),category:z.string().trim().min(2),amount:z.number().int().positive(),date:z.string()}).parse(req.body);
+  const [e]=await query(`UPDATE expenses SET property_id=$1,category=$2,amount=$3,spent_on=$4 WHERE id=$5 AND landlord_id=$6 RETURNING id`,[d.propertyId,d.category,d.amount,d.date,req.params.id,req.user!.id]);
+  e ? res.json(e) : res.status(404).json({error:'Expense not found.'});
+}));
+
 list('/bills', `
-  SELECT b.id, b.bill, p.name AS property, b.amount, b.due_on AS due, b.status
-    FROM bills b JOIN properties p ON p.id=b.property_id WHERE b.landlord_id=$1 ORDER BY b.due_on`);
+  SELECT b.id, b.bill, p.name AS property, u.full_name AS tenant, b.amount, b.due_on AS due, b.status
+    FROM bills b JOIN properties p ON p.id=b.property_id LEFT JOIN users u ON u.id=b.tenant_id WHERE b.landlord_id=$1 ORDER BY b.due_on`);
+
+r.get('/bill-uploads',wrap(async(req,res)=>res.json(await query(`SELECT x.id,x.bill_type,'/api/uploads/'||x.upload_id AS file,x.created_at AS uploaded,u.full_name AS tenant,p.name AS property FROM tenant_bill_uploads x JOIN users u ON u.id=x.tenant_id JOIN tenancies t ON t.id=x.tenancy_id JOIN properties p ON p.id=t.property_id WHERE x.landlord_id=$1 ORDER BY x.created_at DESC`,[req.user!.id]))));
+r.post('/bills',wrap(async(req,res)=>{
+  const d=z.object({tenantId:z.string().uuid(),bill:z.string().trim().min(2).max(120),amount:z.number().int().positive(),due:z.string(),uploadedBillId:z.string().uuid().optional()}).parse(req.body);
+  const [stay]=await query(`SELECT id,property_id FROM tenancies WHERE tenant_id=$1 AND landlord_id=$2 AND status<>'ended' ORDER BY move_in DESC LIMIT 1`,[d.tenantId,req.user!.id]);
+  if(!stay) return res.status(404).json({error:'Active tenant not found.'});
+  if(d.uploadedBillId){const [upload]=await query(`SELECT id FROM tenant_bill_uploads WHERE id=$1 AND tenant_id=$2 AND landlord_id=$3`,[d.uploadedBillId,d.tenantId,req.user!.id]);if(!upload)return res.status(404).json({error:'Tenant bill upload not found.'});}
+  const [bill]=await query(`INSERT INTO bills(landlord_id,property_id,tenant_id,uploaded_bill_id,bill,amount,due_on,status) VALUES($1,$2,$3,$4,$5,$6,$7,'pending') RETURNING id,bill,amount,due_on AS due,status`,[req.user!.id,stay.property_id,d.tenantId,d.uploadedBillId??null,d.bill,d.amount,d.due]);
+  res.status(201).json(bill);
+}));
 
 list('/electricity', `
   SELECT id, unit_label AS unit, previous, current, (current-previous) AS units, ((current-previous)*rate) AS amount
@@ -507,6 +580,11 @@ r.get('/packages', wrap(async (req, res) => {
   });
 }));
 
+r.get('/packages/coupons', wrap(async (_req,res) => {
+  const coupons=await query(`SELECT code,description,discount_type,discount_value,expires_on,is_active,CASE WHEN NOT is_active THEN 'locked' WHEN expires_on < CURRENT_DATE THEN 'expired' WHEN usage_limit>0 AND used>=usage_limit THEN 'used up' ELSE 'available' END AS status FROM coupons ORDER BY code`);
+  res.json(coupons);
+}));
+
 r.post('/packages/coupons/validate', wrap(async (req, res) => {
   const d = z.object({ code: z.string().trim().min(3) }).parse(req.body);
   const [coupon] = await query(
@@ -527,7 +605,7 @@ r.post('/packages/coupons/validate', wrap(async (req, res) => {
 
 r.post('/packages', wrap(async (req, res) => {
   const d = z.object({
-    plan: z.enum(['Silver', 'Gold', 'Platinum']), autoPay: z.boolean().default(true), couponCode: z.string().trim().min(3).optional(),
+    plan: z.enum(['Silver', 'Gold', 'Platinum']), couponCode: z.string().trim().min(3).optional(),
   }).parse(req.body);
   const client = await pool.connect();
   try {
@@ -557,10 +635,10 @@ r.post('/packages', wrap(async (req, res) => {
       ? coupon.discount_type === 'percentage' ? Math.round(price * coupon.discount_value / 100) : Math.min(price, coupon.discount_value)
       : 0;
     const result = await client.query(
-      `INSERT INTO subscriptions (landlord_id, plan, auto_pay, renews_on, active)
-       VALUES ($1,$2,$3,CURRENT_DATE + 30,true)
-       ON CONFLICT (landlord_id) DO UPDATE SET plan=$2, auto_pay=$3, renews_on=CURRENT_DATE + 30, active=true RETURNING *`,
-      [req.user!.id, d.plan, d.autoPay]);
+      `INSERT INTO subscriptions (landlord_id, plan, renews_on, active)
+       VALUES ($1,$2,CURRENT_DATE + 30,true)
+       ON CONFLICT (landlord_id) DO UPDATE SET plan=$2, renews_on=CURRENT_DATE + 30, active=true RETURNING *`,
+      [req.user!.id, d.plan]);
     await client.query('COMMIT');
     res.json({ ...result.rows[0], originalPrice: price, discount, finalPrice: price - discount, couponCode: coupon?.code ?? null });
   } catch (error) {
@@ -573,5 +651,43 @@ list('/reviews', `
   SELECT rv.id, u.full_name AS tenant, p.name AS property, rv.rating, rv.comment
     FROM reviews rv JOIN users u ON u.id=rv.tenant_id JOIN properties p ON p.id=rv.property_id
    WHERE rv.landlord_id=$1 ORDER BY rv.id`);
+
+r.get('/reviews/options', wrap(async (req, res) => {
+  res.json(await query(`
+    SELECT DISTINCT t.tenant_id, u.full_name AS tenant, t.property_id, p.name AS property
+      FROM tenancies t
+      JOIN users u ON u.id=t.tenant_id
+      JOIN properties p ON p.id=t.property_id
+     WHERE t.landlord_id=$1
+     ORDER BY u.full_name,p.name`, [req.user!.id]));
+}));
+
+r.post('/reviews', wrap(async (req, res) => {
+  const d = z.object({
+    tenantId: z.string().uuid(),
+    propertyId: z.string().uuid(),
+    rating: z.number().int().min(1).max(5),
+    comment: z.string().trim().max(1000).optional().default(''),
+  }).parse(req.body);
+
+  const [tenancy] = await query(
+    'SELECT id FROM tenancies WHERE landlord_id=$1 AND tenant_id=$2 AND property_id=$3 LIMIT 1',
+    [req.user!.id, d.tenantId, d.propertyId],
+  );
+  if (!tenancy) return res.status(403).json({ error: 'You can only review tenants who stayed at your property.' });
+
+  const [existing] = await query(
+    'SELECT id FROM reviews WHERE landlord_id=$1 AND tenant_id=$2 AND property_id=$3 LIMIT 1',
+    [req.user!.id, d.tenantId, d.propertyId],
+  );
+  if (existing) return res.status(409).json({ error: 'You have already reviewed this tenant for this property.' });
+
+  const [review] = await query(
+    `INSERT INTO reviews (landlord_id,tenant_id,property_id,rating,comment)
+     VALUES ($1,$2,$3,$4,NULLIF($5,'')) RETURNING id,rating,comment`,
+    [req.user!.id, d.tenantId, d.propertyId, d.rating, d.comment],
+  );
+  res.status(201).json(review);
+}));
 
 export default r;

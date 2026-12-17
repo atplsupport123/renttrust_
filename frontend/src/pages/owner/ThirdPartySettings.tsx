@@ -6,19 +6,24 @@ import PaymentGatewaySettings from './PaymentGatewaySettings';
 type ProviderSettings = { enabled: boolean; config: Record<string, string>; configured: Record<string, boolean>; updatedAt: string | null };
 type SettingsMap = Record<string, ProviderSettings>;
 const blank = (): ProviderSettings => ({ enabled: false, config: {}, configured: {}, updatedAt: null });
-const titleFor = (id: string) => ({ 'google-login': 'Google Login', 'facebook-login': 'Facebook Login', 'apple-login': 'Apple Login', smtp: 'SMTP Mail Config', '2factor': '2Factor SMS', 'google-maps': 'Google Map API Setup', whatsapp: 'WhatsApp (Twilio)' }[id] ?? id);
+const titleFor = (id: string) => ({ 'google-login': 'Google Login', 'facebook-login': 'Facebook Login', 'apple-login': 'Apple Login', smtp: 'SMTP Mail Config', '2factor': '2Factor SMS', 'google-maps': 'Google Map API Setup', wati: 'WhatsApp OTP Verification (WATI)' }[id] ?? id);
 
 export default function ThirdPartySettings() {
   const [settings, setSettings] = useState<SettingsMap | null>(null);
   const [secrets, setSecrets] = useState<Record<string, Record<string, string>>>({});
   const [tab, setTab] = useState('razorpay');
   const [testEmail, setTestEmail] = useState('');
+  const [testPhone, setTestPhone] = useState('');
+  const [webhookUrl, setWebhookUrl] = useState('');
   const [saving, setSaving] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
-  const load = () => api<SettingsMap>('/owner/third-party/settings').then(setSettings).catch((e) => setError(e.message));
+  const load = () => {
+    api<SettingsMap>('/owner/third-party/settings').then(setSettings).catch((e) => setError(e.message));
+    api<{url:string}>('/owner/third-party/wati/webhook-url').then((data) => setWebhookUrl(data.url)).catch(() => undefined);
+  };
   useEffect(() => { load(); }, []);
 
   const update = (provider: string, patch: Partial<ProviderSettings>) => setSettings((current) => current ? { ...current, [provider]: { ...current[provider], ...patch } } : current);
@@ -50,9 +55,19 @@ export default function ThirdPartySettings() {
     catch (e: any) { setError(e.message); } finally { setTesting(false); }
   };
 
+  const sendTestOtp = async (event: FormEvent) => {
+    event.preventDefault(); setTesting(true); setError(''); setNotice('');
+    try { await api('/owner/third-party/wati/test-otp', { method: 'POST', body: { phone: testPhone } }); setNotice(`Test OTP sent to ${testPhone}.`); }
+    catch (e: any) { setError(e.message); } finally { setTesting(false); }
+  };
+  const copyWebhook = async () => {
+    try { await navigator.clipboard.writeText(webhookUrl); setNotice('WATI webhook URL copied.'); }
+    catch { setError('Could not copy the webhook URL. Select and copy it manually.'); }
+  };
+
   if (!settings) return error ? <ErrorNote message={error} /> : <Loading />;
   const tabs = [
-    ['razorpay', 'Razorpay'], ['social', 'Social Media Login'], ['smtp', 'Mail Config'], ['2factor', 'SMS Config'], ['whatsapp', 'WhatsApp Reminders'], ['maps', 'Google Map APIs'],
+    ['razorpay', 'Razorpay'], ['social', 'Social Media Login'], ['smtp', 'Mail Config'], ['2factor', 'SMS Config'], ['wati', 'WhatsApp OTP & Alerts'], ['maps', 'Google Map APIs'],
   ];
   const card = (provider: string, children: ReactNode, className = '') => {
     const value = settings[provider] ?? blank();
@@ -85,8 +100,24 @@ export default function ThirdPartySettings() {
     </div>}
     {tab === '2factor' && <div className="mb-4 rounded-xl border-l-4 border-blue-500 bg-blue-50 p-4 text-sm text-slate-700">Use the API key from your 2Factor account. SMS delivery uses the configured provider when enabled.</div>}
     {tab === '2factor' && <div className="grid gap-4 xl:grid-cols-2">{card('2factor', <>{input('2factor','apiKey','API Key',{secret:true,required:true})}</>)}</div>}
-    {tab === 'whatsapp' && <div className="mb-4 rounded-xl border-l-4 border-blue-500 bg-blue-50 p-4 text-sm text-slate-700">Rent reminders go to tenants on WhatsApp 3 days before the due date, on the due date, and every 3 days while overdue. Use your Twilio account and a WhatsApp-enabled sender number. Outside Twilio's sandbox, WhatsApp needs an approved template: add its Content SID (variables: 1 first name, 2 amount, 3 payment label, 4 due date).</div>}
-    {tab === 'whatsapp' && <div className="grid gap-4 xl:grid-cols-2">{card('whatsapp', <>{input('whatsapp','accountSid','Twilio Account SID',{required:true,placeholder:'AC…'})}{input('whatsapp','fromNumber','WhatsApp sender number',{required:true,placeholder:'+14155238886'})}{input('whatsapp','contentSid','Template Content SID (optional)',{placeholder:'HX…'})}{input('whatsapp','authToken','Twilio Auth Token',{secret:true,required:true})}</>)}</div>}
+    {tab === 'wati' && <div className="space-y-4">
+      <div className="rounded-xl border-l-4 border-blue-500 bg-blue-50 p-4 text-sm text-slate-700">Connect your WATI account to deliver sign-up OTPs and approved transactional WhatsApp templates. Approve the templates in WATI before using them here.</div>
+      {card('wati', <>
+        <div className="grid gap-4 md:grid-cols-3">
+          {input('wati','apiEndpoint','WATI_API_ENDPOINT',{required:true,placeholder:'https://live-server-XXXXX.wati.io'})}
+          {input('wati','accessToken','WATI_ACCESS_TOKEN',{secret:true,required:true})}
+          {input('wati','channelNumber','WhatsApp Number',{required:true,placeholder:'+919876543210'})}
+          {input('wati','otpTemplate','WATI OTP Template',{required:true,placeholder:'login_otp'})}
+          {input('wati','otpParamName','OTP Parameter Name',{placeholder:'1'})}
+          {input('wati','broadcastName','Broadcast Name',{placeholder:'Renttrust'})}
+        </div>
+        <section className="overflow-hidden rounded-2xl border border-slate-200"><div className="border-b border-slate-100 bg-slate-50 px-4 py-3"><h3 className="font-extrabold">Transactional Notification Templates</h3><p className="text-xs text-ink-soft">Approved WATI template names used for automatic WhatsApp updates.</p></div><div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+          {input('wati','welcomeTemplate','Welcome Customer')}{input('wati','orderConfirmationTemplate','Order Confirmation')}{input('wati','paymentSuccessTemplate','Payment Success')}{input('wati','orderShippedTemplate','Order Shipped')}{input('wati','outForDeliveryTemplate','Out for Delivery')}{input('wati','orderDeliveredTemplate','Order Delivered')}{input('wati','orderCancelledTemplate','Order Cancelled')}{input('wati','passwordResetTemplate','Password Reset OTP')}{input('wati','reminderTemplate','Payment Reminder')}{input('wati','dueTodayTemplate','Payment Due Today')}{input('wati','overdueTemplate','Payment Overdue')}
+        </div></section>
+        <label className="block text-sm font-semibold">WATI Webhook URL <span className="font-normal text-ink-soft">(copy this into WATI webhook settings)</span><span className="mt-1 flex gap-2"><input className="input !mt-0" readOnly value={webhookUrl} placeholder="Loading webhook URL…"/><button type="button" className="btn-soft shrink-0" disabled={!webhookUrl} onClick={copyWebhook}>Copy</button></span></label>
+      </>)}
+      <form onSubmit={sendTestOtp} className="card flex flex-col gap-3 sm:flex-row sm:items-end"><div className="flex-1"><p className="font-bold">Test WhatsApp OTP delivery</p><p className="text-xs text-ink-soft">Send a real test OTP using the saved WATI OTP template.</p><label className="mt-2 block text-sm font-semibold">WhatsApp number<input className="input mt-1" required value={testPhone} onChange={(e)=>setTestPhone(e.target.value)} placeholder="+919876543210 (with country code)" /></label></div><button className="btn-primary" disabled={testing || !settings.wati?.enabled}>{testing?'Sending…':'➤ Send Test OTP'}</button></form>
+    </div>}
     {tab === 'maps' && <div className="card overflow-hidden !p-0"><div className="h-1 bg-gradient-to-r from-blue-500 via-purple-500 to-emerald-400" /><form onSubmit={(event) => save('google-maps', event)} className="space-y-4 p-5"><div className="flex items-center justify-between"><div><h2 className="font-extrabold">Google Map API Setup</h2><p className="text-xs text-ink-soft">Restrict the client key by website referrer and server key by IP in Google Cloud.</p></div><label className="flex items-center gap-2 text-xs font-bold">{settings['google-maps'].enabled ? 'ON' : 'OFF'}<input type="checkbox" checked={settings['google-maps'].enabled} onChange={(e) => update('google-maps',{enabled:e.target.checked})} /></label></div><div className="grid gap-4 md:grid-cols-2">{input('google-maps','clientKey','Map API Key (Client)',{secret:true,required:true})}{input('google-maps','serverKey','Map API Key (Server)',{secret:true,required:true})}</div><p className="text-xs text-ink-soft">Credentials are encrypted on the server and never returned to the browser.</p><div className="flex justify-end gap-2"><button type="button" className="btn-soft" onClick={() => reset('google-maps')}>Reset</button><button className="btn-primary" disabled={saving === 'google-maps'}>{saving === 'google-maps' ? 'Saving…' : 'Submit'}</button></div></form></div>}
   </>;
 }

@@ -1,13 +1,14 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import { createCipheriv, randomBytes } from 'crypto';
+import { createCipheriv, createHmac, randomBytes, randomInt } from 'crypto';
 import nodemailer from 'nodemailer';
 import { z } from 'zod';
 import { pool, query } from '../db/pool';
 import { requireAuth, requireRole, wrap } from '../middleware/auth';
-import { config } from '../config';
+import { config, paymentEncryptionKey } from '../config';
 import { getThirdPartySetting } from '../services/thirdPartySettings';
 import { runRentReminders } from '../services/reminders';
+import { sendWatiTemplate, watiWebhookUrl } from '../services/wati';
 
 const r = Router();
 r.use(requireAuth, requireRole('owner'));
@@ -16,8 +17,7 @@ const list = (path: string, sql: string) =>
   r.get(path, wrap(async (_req, res) => res.json(await query(sql))));
 
 const encryptPaymentSecret = (value: string) => {
-  const key = Buffer.from(config.paymentSettingsEncryptionKey, 'hex');
-  if (key.length !== 32) throw new Error('PAYMENT_SETTINGS_ENCRYPTION_KEY must be a 32-byte hexadecimal key.');
+  const key = paymentEncryptionKey();
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
@@ -37,8 +37,7 @@ const thirdPartyProviders: Record<string, { fields: string[]; secrets: string[];
   smtp: { fields: ['mailerName','host','port','username','fromEmail','encryption'], secrets: ['password'], required: ['mailerName','host','port','fromEmail','password'] },
   '2factor': { fields: [], secrets: ['apiKey'], required: ['apiKey'] },
   'google-maps': { fields: [], secrets: ['clientKey','serverKey'], required: ['clientKey','serverKey'] },
-  // Twilio WhatsApp for rent reminders. contentSid: optional approved template (variables 1=name, 2=amount, 3=label, 4=due date).
-  whatsapp: { fields: ['accountSid','fromNumber','contentSid'], secrets: ['authToken'], required: ['accountSid','fromNumber','authToken'] },
+  wati: { fields: ['apiEndpoint','channelNumber','otpTemplate','otpParamName','broadcastName','welcomeTemplate','orderConfirmationTemplate','paymentSuccessTemplate','orderShippedTemplate','outForDeliveryTemplate','orderDeliveredTemplate','orderCancelledTemplate','passwordResetTemplate','reminderTemplate','dueTodayTemplate','overdueTemplate'], secrets: ['accessToken'], required: ['apiEndpoint','channelNumber','otpTemplate','accessToken'] },
 };
 
 const publicThirdPartySetting = (row: any, provider: string) => {
@@ -54,6 +53,20 @@ r.get('/third-party/settings', wrap(async (_req, res) => {
   for (const provider of Object.keys(thirdPartyProviders)) settings[provider] = { enabled: false, config: {}, configured: {}, updatedAt: null };
   for (const row of rows) if (thirdPartyProviders[row.provider]) settings[row.provider] = publicThirdPartySetting(row, row.provider);
   res.json(settings);
+}));
+
+r.get('/third-party/wati/webhook-url', wrap(async (_req, res) => {
+  const key = createHmac('sha256', config.jwtSecret).update('wati-webhook').digest('hex');
+  res.json({ url: watiWebhookUrl(config.publicApiUrl, key) });
+}));
+
+r.post('/third-party/wati/test-otp', wrap(async (req, res) => {
+  const { phone } = z.object({ phone: z.string().trim().min(10).max(20) }).parse(req.body);
+  const setting = await getThirdPartySetting('wati');
+  if (!setting?.enabled) return res.status(400).json({ error: 'Enable and save WATI settings before testing OTP delivery.' });
+  const code = String(randomInt(100000, 1000000));
+  await sendWatiTemplate(phone, String(setting.config.otpTemplate ?? ''), [{ name: String(setting.config.otpParamName || '1'), value: code }], 'Renttrust OTP Test');
+  res.json({ ok: true });
 }));
 
 r.put('/third-party/:provider', wrap(async (req, res) => {
@@ -76,6 +89,10 @@ r.put('/third-party/:provider', wrap(async (req, res) => {
   if (provider.endsWith('-login') && configValues.callbackUri && z.string().url().safeParse(configValues.callbackUri).success === false) return res.status(400).json({ error: 'Enter a valid callback URL.' });
   if (provider === 'smtp' && configValues.fromEmail && z.string().email().safeParse(configValues.fromEmail).success === false) return res.status(400).json({ error: 'Enter a valid sender email address.' });
   if (provider === 'smtp' && configValues.encryption !== undefined && !['TLS','SSL','None'].includes(String(configValues.encryption))) return res.status(400).json({ error: 'Choose TLS, SSL, or no encryption.' });
+  if (provider === 'wati' && configValues.apiEndpoint) {
+    const endpoint = z.string().url().safeParse(configValues.apiEndpoint);
+    if (!endpoint.success || !String(configValues.apiEndpoint).startsWith('https://')) return res.status(400).json({ error: 'Enter a valid HTTPS WATI API endpoint.' });
+  }
   const [existing] = await query('SELECT enabled,config,secret_data FROM third_party_settings WHERE provider=$1', [provider]);
   const oldConfig = typeof existing?.config === 'string' ? JSON.parse(existing.config) : existing?.config ?? {};
   const oldSecrets = typeof existing?.secret_data === 'string' ? JSON.parse(existing.secret_data) : existing?.secret_data ?? {};
@@ -106,7 +123,7 @@ r.post('/third-party/mail/test', wrap(async (req, res) => {
 
 const BUSINESS_DEFAULTS = {
   general: {
-    companyName: 'Renttrust', phone: '', email: '', country: 'India', timezone: 'Asia/Kolkata', language: 'English', companyAddress: '',
+    companyName: 'Renttrust', phone: '+91 98765 43210', email: 'hello@renttrust.in', country: 'India', timezone: 'Asia/Kolkata', language: 'English', companyAddress: 'SCO 12, Sector 67, Mohali, Punjab 160062, India',
     latitude: '', longitude: '', maintenanceMode: false, currency: 'INR', currencyPosition: 'left', forgotPasswordVerification: 'email',
     emailVerification: true, otpVerification: false, pagination: 10, copyrightText: '© Renttrust. All rights reserved.', decimalDigits: 2,
     appStoreEnabled: false, appStoreUrl: '', playStoreEnabled: false, playStoreUrl: '', primaryColor: '#0f766e', backgroundColor: '#e0f0ec', secondaryColor: '#143c32',
@@ -232,12 +249,18 @@ r.get('/dashboard', wrap(async (_req, res) => {
           + (SELECT COUNT(*) FROM refunds WHERE status='pending')::int
           + (SELECT COUNT(*) FROM users WHERE role='landlord' AND onboarding='pending')::int AS n`);
   const queue = await query(
-    `(SELECT pc.id, 'pending-changes' AS kind, pc.request AS title, u.full_name AS by_name, pc.created_at
+    `(SELECT pc.id, 'pending-changes' AS kind, pc.request AS title, u.full_name AS by_name, pc.created_at,
+             json_build_object('Type', pc.type, 'Request', pc.request, 'Submitted by', u.full_name, 'Submitted', pc.created_at) AS details
         FROM pending_changes pc JOIN users u ON u.id=pc.requested_by WHERE pc.status='pending')
      UNION ALL
-     (SELECT rf.id, 'refunds', 'Refund ' || rf.ref_no, u.full_name, now() FROM refunds rf JOIN users u ON u.id=rf.user_id WHERE rf.status='pending')
+     (SELECT rf.id, 'refunds', 'Refund ' || rf.ref_no, u.full_name, now(),
+             json_build_object('Request', rf.ref_no, 'User', u.full_name, 'Amount', rf.amount, 'Reason', rf.reason) AS details
+        FROM refunds rf JOIN users u ON u.id=rf.user_id WHERE rf.status='pending')
      UNION ALL
-     (SELECT u.id, 'landlords', 'Landlord onboarding', u.full_name, u.created_at FROM users u WHERE u.role='landlord' AND u.onboarding='pending')
+     (SELECT u.id, 'landlords', 'Landlord onboarding', u.full_name, u.created_at,
+             json_build_object('Landlord', u.full_name, 'Email', u.email, 'Phone', u.phone, 'City', u.city,
+                               'Onboarding status', u.onboarding, 'Registered', u.created_at) AS details
+        FROM users u WHERE u.role='landlord' AND u.onboarding='pending')
      ORDER BY created_at DESC LIMIT 5`);
   res.json({
     totalUsers: u.total, usersGrowth: u.total ? Number(((u.new_users / u.total) * 100).toFixed(1)) : 0,
@@ -248,9 +271,47 @@ r.get('/dashboard', wrap(async (_req, res) => {
   });
 }));
 
-list('/users', `SELECT id, full_name AS name, email, phone, role, city, property_type,
-                      created_at AS joined, email_verified, phone_verified, verification, status, onboarding
-                 FROM users WHERE role <> 'owner' AND status='active' ORDER BY created_at DESC LIMIT 200`);
+r.get('/website-analytics', wrap(async (_req, res) => {
+  const [totals] = await query(`
+    SELECT COUNT(*)::int AS total_views,
+           COUNT(DISTINCT visitor_hash)::int AS unique_browsers,
+           COUNT(*) FILTER (WHERE visited_at >= CURRENT_DATE)::int AS today_views,
+           COUNT(DISTINCT visitor_hash) FILTER (WHERE visited_at >= CURRENT_DATE)::int AS today_browsers
+      FROM website_visits`);
+  const chart = await query(`
+    SELECT to_char(days.day::date,'Dy') AS label, days.day::date AS date,
+           COUNT(v.id)::int AS views,
+           COUNT(DISTINCT v.visitor_hash)::int AS visitors
+      FROM generate_series(CURRENT_DATE - interval '6 days', CURRENT_DATE, interval '1 day') AS days(day)
+      LEFT JOIN website_visits v ON v.visited_at >= days.day AND v.visited_at < days.day + interval '1 day'
+     GROUP BY days.day ORDER BY days.day`);
+  const pages = await query(`
+    SELECT page_path, COUNT(*)::int AS views
+      FROM website_visits
+     WHERE visited_at >= CURRENT_DATE - interval '30 days'
+     GROUP BY page_path ORDER BY views DESC, page_path LIMIT 5`);
+  res.json({ totalViews: totals.total_views, uniqueBrowsers: totals.unique_browsers,
+    todayViews: totals.today_views, todayBrowsers: totals.today_browsers, chart, pages });
+}));
+
+list('/users', `SELECT u.id, u.full_name AS name, u.email, u.phone, u.role, u.city, u.property_type,
+                      u.created_at AS joined, u.email_verified, u.phone_verified, u.verification, u.status, u.onboarding,
+                      (SELECT COUNT(*)::int FROM tenant_documents td WHERE td.tenant_id=u.id)
+                        + (SELECT COUNT(*)::int FROM profile_documents pd WHERE pd.user_id=u.id)
+                        + (SELECT COUNT(*)::int FROM uploads up WHERE up.owner_id=u.id AND up.purpose IN ('document','kyc-document','kyc-selfie')) AS documents,
+                      COALESCE((SELECT json_agg(json_build_object(
+                        'id',td.id,'name',td.name,'document_type',td.document_type,'mime_type',td.mime_type,
+                        'url',td.data_url,'created_at',td.created_at,'uploaded_by_role','tenant') ORDER BY td.created_at DESC)
+                        FROM tenant_documents td WHERE td.tenant_id=u.id),'[]'::json) AS tenant_documents,
+                      COALESCE((SELECT json_agg(json_build_object(
+                        'id',pd.id,'name',pd.name,'document_type',pd.document_type,'mime_type',pd.mime_type,
+                        'url',pd.data_url,'created_at',pd.created_at,'uploaded_by_role',u.role) ORDER BY pd.created_at DESC)
+                        FROM profile_documents pd WHERE pd.user_id=u.id),'[]'::json) AS profile_documents,
+                      COALESCE((SELECT json_agg(json_build_object(
+                        'id',up.id,'name',up.original_name,'document_type',up.purpose,'mime_type',up.mime_type,
+                        'url','/api/uploads/' || up.id,'created_at',up.created_at,'uploaded_by_role',u.role) ORDER BY up.created_at DESC)
+                        FROM uploads up WHERE up.owner_id=u.id AND up.purpose IN ('document','kyc-document','kyc-selfie')),'[]'::json) AS uploaded_files
+                 FROM users u WHERE u.role <> 'owner' AND u.status='active' ORDER BY u.created_at DESC LIMIT 200`);
 
 r.post('/users', wrap(async (req, res) => {
   const d = z.object({
@@ -275,7 +336,17 @@ r.post('/users', wrap(async (req, res) => {
 
 list('/landlords', `
   SELECT u.id, u.full_name AS landlord, u.email, u.phone, u.city, u.created_at AS joined,
-         u.status, COUNT(p.id)::int AS properties, COALESCE(s.plan,'None') AS plan, u.onboarding
+         u.status, COUNT(DISTINCT p.id)::int AS properties, COALESCE(s.plan,'None') AS plan, u.onboarding,
+         (SELECT COUNT(*)::int FROM uploads up WHERE up.owner_id=u.id AND up.purpose IN ('document','kyc-document','kyc-selfie'))
+           + (SELECT COUNT(*)::int FROM profile_documents pd WHERE pd.user_id=u.id) AS documents,
+         COALESCE((SELECT json_agg(json_build_object(
+           'id',up.id,'name',up.original_name,'document_type',up.purpose,'mime_type',up.mime_type,
+           'url','/api/uploads/' || up.id,'created_at',up.created_at,'uploaded_by_role',u.role) ORDER BY up.created_at DESC)
+           FROM uploads up WHERE up.owner_id=u.id AND up.purpose IN ('document','kyc-document','kyc-selfie')),'[]'::json) AS uploaded_files,
+         COALESCE((SELECT json_agg(json_build_object(
+           'id',pd.id,'name',pd.name,'document_type',pd.document_type,'mime_type',pd.mime_type,
+           'url',pd.data_url,'created_at',pd.created_at,'uploaded_by_role',u.role) ORDER BY pd.created_at DESC)
+           FROM profile_documents pd WHERE pd.user_id=u.id),'[]'::json) AS profile_documents
     FROM users u LEFT JOIN properties p ON p.landlord_id=u.id LEFT JOIN subscriptions s ON s.landlord_id=u.id
    WHERE u.role='landlord' AND u.status='active' GROUP BY u.id, s.plan ORDER BY u.created_at DESC`);
 
@@ -362,14 +433,16 @@ r.post('/refunds/:id/cancel', wrap(async (req, res) => {
   row ? res.json({ ok: true }) : res.status(404).json({ error: 'Pending refund not found.' });
 }));
 
+list('/issues', `SELECT i.id,i.title AS issue,i.description,tenant.full_name AS tenant,landlord.full_name AS landlord,i.priority,i.created_at AS raised,i.status,i.resolution_note,i.estimated_resolution_days FROM issues i JOIN users tenant ON tenant.id=i.tenant_id JOIN users landlord ON landlord.id=i.landlord_id ORDER BY i.created_at DESC`);
+
 list('/coupons', `SELECT id, code, offer, description, is_active AS active, discount_type, discount_value,
                          minimum_purchase_amount, used, usage_limit, per_user_limit, expires_on AS expires,
-                         CASE WHEN NOT is_active THEN 'inactive' WHEN expires_on < CURRENT_DATE THEN 'expired' WHEN usage_limit > 0 AND used >= usage_limit THEN 'used up' ELSE 'active' END AS status
+                         CASE WHEN NOT is_active THEN 'locked' WHEN expires_on < CURRENT_DATE THEN 'expired' WHEN usage_limit > 0 AND used >= usage_limit THEN 'used up' ELSE 'unlocked' END AS status
                     FROM coupons ORDER BY expires_on DESC NULLS LAST`);
 
 r.post('/coupons', wrap(async (req, res) => {
   const d = z.object({
-    code: z.string().trim().min(3).max(32), description: z.string().trim().max(240).optional().default(''), offer: z.string().trim().optional(), active: z.boolean().default(true),
+    code: z.string().trim().min(3).max(32), description: z.string().trim().max(240).optional().default(''), offer: z.string().trim().optional(),
     discountType: z.enum(['percentage', 'fixed']), discountValue: z.number().int().min(1),
     minimumPurchaseAmount: z.number().int().min(0).default(0), usageLimit: z.number().int().min(0).default(0), perUserLimit: z.number().int().min(0).default(1),
     expiresOn: z.union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/), z.literal('')]).optional().default(''),
@@ -378,8 +451,8 @@ r.post('/coupons', wrap(async (req, res) => {
   if (existingCoupon) return res.status(409).json({ error: 'That coupon code already exists.' });
   const [c] = await query(
     `INSERT INTO coupons (code, offer, description, is_active, discount_type, discount_value, minimum_purchase_amount, usage_limit, per_user_limit, expires_on)
-     VALUES (upper($1),$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,'')::date) RETURNING *`,
-    [d.code, d.offer?.trim() || d.description || 'Coupon discount', d.description, d.active, d.discountType, d.discountValue, d.minimumPurchaseAmount, d.usageLimit, d.perUserLimit, d.expiresOn]);
+     VALUES (upper($1),$2,$3,false,$4,$5,$6,$7,$8,NULLIF($9,'')::date) RETURNING *`,
+    [d.code, d.offer?.trim() || d.description || 'Coupon discount', d.description, d.discountType, d.discountValue, d.minimumPurchaseAmount, d.usageLimit, d.perUserLimit, d.expiresOn]);
   res.status(201).json(c);
 }));
 
@@ -438,6 +511,16 @@ r.post('/blogs', wrap(async (req, res) => {
 list('/chats', `
   SELECT sc.id, u.full_name AS "user", sc.last_message, sc.updated_at AS time, sc.status
     FROM support_chats sc JOIN users u ON u.id=sc.user_id ORDER BY sc.updated_at DESC`);
+
+r.patch('/coupons/:id/access', wrap(async (req, res) => {
+  const { action } = z.object({ action: z.enum(['lock', 'unlock']) }).parse(req.body);
+  const [coupon] = await query(
+    'UPDATE coupons SET is_active=$1 WHERE id=$2 RETURNING id,code,is_active AS active',
+    [action === 'unlock', req.params.id],
+  );
+  if (!coupon) return res.status(404).json({ error: 'Coupon not found.' });
+  res.json(coupon);
+}));
 
 const EDITABLE_FIELDS: Record<string, { table: string; fields: Record<string, string>; where?: string }> = {
   users: { table: 'users', fields: { name: 'full_name', email: 'email', phone: 'phone', city: 'city', verification: 'verification', status: 'status' }, where: "role IN ('tenant','landlord')" },
