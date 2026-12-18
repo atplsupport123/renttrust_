@@ -1,0 +1,16 @@
+.account-choice-page{min-height:100svh;background:#f4f7fb;color:#101828;font-family:Inter,ui-sans-serif,system-ui,sans-serif}
+.account-choice-page>section:first-child{background:radial-gradient(ellipse at 8% 10%,#33468f 0,transparent 42%),linear-gradient(145deg,#111a32,#172244 68%,#202b4e);padding:clamp(28px,6vw,84px)}
+.account-choice-page>section:first-child h1{font-size:clamp(42px,5.4vw,72px);line-height:1.05;letter-spacing:-.055em}
+.account-choice-page>section:first-child p{font-size:17px;font-weight:550;line-height:1.75;color:#e1e7f2}
+.account-choice-page>section:first-child .text-xs{font-size:13px}
+.account-choice-page>section:first-child .text-sm{font-size:15px}
+.account-choice-page>section:last-child{padding:clamp(24px,5vw,72px);background:linear-gradient(135deg,#f7f9fc,#edf2f8)}
+.account-choice-page>section:last-child h2{color:#101828;font-size:36px;font-weight:850;letter-spacing:-.04em}
+.account-choice-page>section:last-child>div>p{color:#475467;font-size:16px;font-weight:550}
+.account-choice-page .card{padding:18px;border:1px solid #d8e0eb;border-radius:19px;background:#fff;box-shadow:0 12px 28px #14233c12}
+.account-choice-page .card p{color:#101828}
+.account-choice-page .card p.text-sm{color:#475467;font-size:14px;line-height:1.55}
+.account-choice-page .btn-primary,.account-choice-page .btn-soft{min-height:42px;font-size:14px;font-weight:800}
+.account-choice-page .btn-soft{color:#1747b8}
+.account-choice-page a{font-size:14px;font-weight:700}
+@media(max-width:640px){.account-choice-page>section:first-child h1{font-size:43px}.account-choice-page>section:first-child p{font-size:15px}.account-choice-page>section:last-child h2{font-size:30px}.account-choice-page .card{align-items:flex-start;flex-wrap:wrap}.account-choice-page .card>div:first-of-type{min-width:calc(100% - 100px)}}

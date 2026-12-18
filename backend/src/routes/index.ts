@@ -49,8 +49,7 @@ api.get('/public/properties', wrap(async (_req, res) => {
      WHERE p.is_live=true AND owner.status='active' AND owner.onboarding='approved'
      GROUP BY p.id
     HAVING COUNT(u.id) FILTER (WHERE u.status='available') > 0
-     ORDER BY p.created_at DESC
-     LIMIT 12`);
+     ORDER BY p.created_at DESC`);
   res.json(properties);
 }));
 api.get('/public/properties/:id', wrap(async (req, res) => {

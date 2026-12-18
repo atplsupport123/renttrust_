@@ -62,7 +62,7 @@ export default function LegalPolicyPage({ policyId }: { policyId: PolicyId }) {
     <section className="legal-hero"><div className="landing-container"><div className="marketing-eyebrow dark-eyebrow"><span /> RENTTRUST INFORMATION</div><h1>{policy.title}</h1><p>{policy.intro}</p><small>Last updated: 17 December 2026</small></div></section>
     <article className="landing-container legal-content">
       {policy.sections.map((section) => <section key={section.heading}><h2>{section.heading}</h2>{section.paragraphs?.map((paragraph) => <p key={paragraph}>{paragraph}</p>)}{section.bullets && <ul>{section.bullets.map((bullet) => <li key={bullet}>{bullet}</li>)}</ul>}</section>)}
-      {policyId === 'refund' && <aside className="legal-contact-card"><div><h2>Need help with a refund?</h2><p>Contact the support team and include your payment reference so the request can be checked.</p></div><Link className="landing-button" to="/#contact">Contact Renttrust <span>↗</span></Link></aside>}
+      {policyId === 'refund' && <aside className="legal-contact-card"><div><h2>Need help with a refund?</h2><p>Contact the support team and include your payment reference so the request can be checked.</p></div><Link className="landing-button" to="/contact">Contact Renttrust <span>↗</span></Link></aside>}
       <p className="legal-note">These website policies are general information and do not replace advice from a qualified legal professional. Please have them reviewed for your business and applicable local requirements.</p>
     </article>
     <MarketingFooter />

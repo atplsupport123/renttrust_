@@ -5,6 +5,7 @@ import { BarChart } from '../../components/ui';
 import { api } from '../../lib/api';
 import { Role, ROLE_META } from '../../types';
 import { useBranding } from '../../lib/branding';
+import './account-choice.css';
 
 export default function RoleSelect() {
   const { user } = useAuth();
@@ -12,10 +13,9 @@ export default function RoleSelect() {
   const [overview, setOverview] = useState<any>(null);
   useEffect(() => { api('/overview').then(setOverview).catch(() => setOverview(null)); }, []);
   if (user) return <Navigate to={`/${user.role}`} replace />;
-  if (!localStorage.getItem('rt_seen_intro')) return <Navigate to="/welcome" replace />;
 
   return (
-    <main className="grid min-h-screen lg:grid-cols-2">
+    <main className="account-choice-page grid min-h-screen lg:grid-cols-2">
       <section className="flex flex-col justify-between bg-gradient-to-b from-forest-800 to-forest-950 p-8 text-white sm:p-14">
         <div className="flex items-center gap-2.5">
           {branding.appLogo && <img src={branding.appLogo} alt="App logo" className="h-10 w-10 rounded-xl object-contain" />}
@@ -37,12 +37,12 @@ export default function RoleSelect() {
       <section className="flex items-center bg-canvas p-6 sm:p-14">
         <div className="mx-auto w-full max-w-lg">
           <h2 className="text-3xl font-extrabold">Welcome back</h2>
-          <p className="mb-6 mt-1 text-ink-soft">Choose how you want to sign in</p>
+          <p className="mb-6 mt-1 text-ink-soft">Choose your account type, then log in or create an account.</p>
           <div className="space-y-4">
             {(['landlord', 'tenant'] as Role[]).map((r) => (
               <div key={r} className="card flex items-center gap-4">
                 <span className="grid h-14 w-20 shrink-0 place-items-center rounded-2xl bg-brand-100 text-2xl">{ROLE_META[r].icon}</span>
-                <div className="min-w-0 flex-1"><p className="font-bold">{ROLE_META[r].label} Login</p><p className="text-xs text-ink-soft">{ROLE_META[r].blurb}</p></div>
+                <div className="min-w-0 flex-1"><p className="text-lg font-bold">{ROLE_META[r].label}</p><p className="text-sm text-ink-soft">{ROLE_META[r].blurb}</p></div>
                 <div className="flex w-28 flex-col gap-1.5">
                   <Link to={`/login/${r}`} className="btn-primary !py-2">Login</Link>
                   {r !== 'staff' && <Link to={`/register/${r}`} className="btn-soft !py-1.5 !text-xs">Register</Link>}

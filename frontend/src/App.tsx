@@ -31,6 +31,9 @@ import PropertyDetailsPage from './pages/public/PropertyDetailsPage';
 import ServicesPage from './pages/public/ServicesPage';
 import AboutPage from './pages/public/AboutPage';
 import LegalPolicyPage from './pages/public/LegalPolicyPage';
+import ContactPage from './pages/public/ContactPage';
+import RentListingsPage from './pages/public/RentListingsPage';
+import RoleSelect from './pages/public/RoleSelect';
 import Kyc from './pages/Kyc';
 import KycReview from './pages/owner/KycReview';
 import { applyBranding, BrandingContext, DEFAULT_BRANDING, toBranding } from './lib/branding';
@@ -83,8 +86,11 @@ export default function App() {
     <WebsiteVisitTracker />
     <Routes>
       <Route path="/" element={<LandingPage />} />
+      <Route path="/rent" element={<RentListingsPage />} />
+      <Route path="/account" element={<RoleSelect />} />
       <Route path="/services" element={<ServicesPage />} />
       <Route path="/about" element={<AboutPage />} />
+      <Route path="/contact" element={<ContactPage />} />
       <Route path="/privacy-policy" element={<LegalPolicyPage policyId="privacy" />} />
       <Route path="/terms-and-conditions" element={<LegalPolicyPage policyId="terms" />} />
       <Route path="/refund-policy" element={<LegalPolicyPage policyId="refund" />} />
