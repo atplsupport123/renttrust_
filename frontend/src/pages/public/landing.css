@@ -53,6 +53,26 @@
 @media(max-width:850px){.rent-listings-page .public-listings-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.rent-listings-toolbar{align-items:stretch;flex-direction:column}.rent-listing-filters{flex-wrap:wrap}}
 @media(max-width:620px){.landing-shell .hero-copy>p,.landing-shell .intro-heading>p,.landing-shell .portal-heading>div>p,.landing-shell .experience-copy>p,.landing-shell .public-listings-heading p{font-size:14px}.rent-page-hero-inner{padding-top:54px;padding-bottom:50px}.rent-page-hero h1{font-size:43px}.rent-page-hero p{font-size:15px}.rent-page-listings{padding-top:38px;padding-bottom:54px}.rent-listings-toolbar{gap:17px}.rent-listings-toolbar h2{font-size:25px}.rent-listings-toolbar p{font-size:14px}.rent-listing-filters{display:grid;grid-template-columns:1fr;width:100%}.rent-listing-filters input,.rent-listing-filters select{min-width:0;width:100%}.rent-listings-page .public-listings-grid{grid-template-columns:1fr}.rent-listings-page .public-listing-photo{height:200px}.rent-listing-state{min-height:185px}}
 
+.landing-shell .nav-links a{color:#17243b;font-size:15px;font-weight:800;letter-spacing:-.01em}
+.landing-shell .nav-links a:hover,.landing-shell .nav-links a:focus-visible{color:#244fbf}
+.landing-shell .property-search-card{background:linear-gradient(145deg,#fff,#f8faff);border-color:#d7dfeb}
+.landing-shell .rental-tabs button{color:#24334b;font-size:14px;font-weight:800}
+.landing-shell .rental-tabs button.active{color:#fff}
+.landing-shell .rental-field{color:#34445d;font-size:12px;font-weight:850;letter-spacing:.08em}
+.landing-shell .rental-field select,.landing-shell .rental-input-wrap{height:54px;background:#fff;color:#17243b;font-size:16px;font-weight:650}
+.landing-shell .rental-input-wrap input{color:#17243b;font-size:16px;font-weight:600}
+.landing-shell .rental-input-wrap input::placeholder{color:#66758b;opacity:1}
+.landing-shell .shortcut-label{color:#43536b;font-size:11px;font-weight:850}
+.landing-shell .shortcut-row button{color:#27364e;font-size:13px;font-weight:750}
+.landing-shell .shortcut-row button:hover,.landing-shell .shortcut-row button.selected{color:#244fbf}
+.landing-shell .rental-search-button{font-size:15px;font-weight:850}
+.landing-shell .search-trust-note{font-size:13px;font-weight:750}
+.landing-shell .rental-empty-state h3{color:#17243b;font-size:21px;font-weight:850}
+.landing-shell .rental-empty-state p{color:#475467;font-size:15px;font-weight:550}
+.landing-shell .rental-empty-state button{font-size:14px;font-weight:800}
+@media(max-width:850px){.landing-shell .nav-links a{font-size:14px}.landing-shell .rental-search-form{grid-template-columns:1fr 1.3fr}.landing-shell .rental-search-button{grid-column:1/-1}}
+@media(max-width:620px){.landing-shell .rental-tabs button{font-size:12px}.landing-shell .rental-field{font-size:11px}.landing-shell .rental-field select,.landing-shell .rental-input-wrap{height:48px;font-size:15px}.landing-shell .rental-input-wrap input{font-size:15px}.landing-shell .shortcut-label{font-size:9px}.landing-shell .shortcut-row button{font-size:11px}.landing-shell .search-trust-note{font-size:11px}.landing-shell .rental-search-form{grid-template-columns:1fr}}
+
 /* Readability pass: bring marketing copy and listing details up to comfortable sizes. */
 .landing-utility{font-size:12px}
 .landing-brand{font-size:22px}

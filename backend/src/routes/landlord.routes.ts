@@ -109,13 +109,9 @@ r.get('/dashboard', wrap(async (req, res) => {
   });
 }));
 
-// Live On / Live Off. Listings can only go live while a subscription is active.
-r.patch('/live', wrap(async (req, res) => {
-  const { live } = z.object({ live: z.boolean() }).parse(req.body);
-  const [sub] = await query('SELECT active FROM subscriptions WHERE landlord_id=$1', [req.user!.id]);
-  if (live && !sub?.active) return res.status(402).json({ error: 'Choose a package to take your listings live.' });
-  await query('UPDATE properties SET is_live=$2 WHERE landlord_id=$1', [req.user!.id, live]);
-  res.json({ live });
+// Public listing visibility belongs to the platform admin, not an individual landlord.
+r.patch('/live', wrap(async (_req, res) => {
+  res.status(403).json({ error: 'Only a Renttrust admin can publish or unpublish property listings.' });
 }));
 
 list('/portfolio', `
@@ -174,8 +170,9 @@ r.put('/properties/:id', wrap(async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const [property] = (await client.query('SELECT id FROM properties WHERE id=$1 AND landlord_id=$2 FOR UPDATE', [req.params.id, req.user!.id])).rows;
+    const [property] = (await client.query('SELECT id,is_live FROM properties WHERE id=$1 AND landlord_id=$2 FOR UPDATE', [req.params.id, req.user!.id])).rows;
     if (!property) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Property not found.' }); }
+    if (property.is_live) { await client.query('ROLLBACK'); return res.status(403).json({ error: 'Published listing details are managed by the Renttrust admin team.' }); }
     const [owner] = (await client.query('SELECT email,phone FROM users WHERE id=$1', [req.user!.id])).rows;
     const email = d.email?.toLowerCase() ?? owner.email;
     const phone = d.phone ?? owner.phone;

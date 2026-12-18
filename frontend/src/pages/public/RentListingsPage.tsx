@@ -56,7 +56,7 @@ export default function RentListingsPage() {
         {visibleProperties.map((property) => <article className="public-listing-card" key={property.id}>
           <div className="public-listing-photo" style={property.image ? { backgroundImage: `linear-gradient(0deg,rgba(10,20,37,.37),transparent 58%),url("${property.image}")` } : undefined}>
             {!property.image && <span className="public-listing-placeholder">{property.type === 'Apartment' ? '🏢' : property.type === 'Hostel' ? '🏨' : '🏠'}</span>}
-            <span className="listing-verified">✓ Approved listing</span>
+            <span className="listing-verified">✓ Admin verified</span>
             <span className="listing-rooms">{property.available_units} {property.available_units === 1 ? 'room' : 'rooms'} available</span>
           </div>
           <div className="public-listing-info">

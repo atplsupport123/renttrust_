@@ -3,7 +3,7 @@ import { Link, Navigate } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
 import { api } from '../../lib/api';
 import { inr } from '../../lib/format';
-import { PublicProperty, SAMPLE_PROPERTIES } from './publicProperties';
+import { PublicProperty } from './publicProperties';
 import PublicHeader from './PublicHeader';
 import MarketingFooter from './MarketingFooter';
 import './landing.css';
@@ -36,9 +36,7 @@ export default function LandingPage() {
   useEffect(() => {
     api<PublicProperty[]>('/public/properties').then(setProperties).catch(() => setProperties([]));
   }, []);
-  const listings = properties.length >= 8
-    ? properties.slice(0, 12)
-    : [...properties, ...SAMPLE_PROPERTIES.filter((sample) => !properties.some((property) => property.city.toLowerCase() === sample.city.toLowerCase())).slice(0, 8 - properties.length)];
+  const listings = properties;
   const listingCities = [...new Set(listings.map((property) => property.city))];
   const filteredListings = listings.filter((property) => {
     const citySearch = appliedFilters.city.toLowerCase();
@@ -121,16 +119,15 @@ export default function LandingPage() {
           <div className="search-trust-note"><span>✓</span> Browse available rental homes, PGs and rooms across cities</div>
         </div>
         <div className="section-kicker"><span /> FIND YOUR NEXT PLACE</div>
-        <div className="public-listings-heading" id="public-property-results"><div><h2 id="public-listings-title">A place that feels <em>right.</em></h2><p>{appliedFilters.city || appliedFilters.category !== 'All categories' || appliedFilters.maxRent || appliedFilters.rentalTab !== 'rent' ? `${filteredListings.length} matching places for rent` : 'Explore welcoming spaces across cities, all in one place.'}</p></div><span className="live-count"><i className="live-dot" /> {filteredListings.length} places to explore</span></div>
+        <div className="public-listings-heading" id="public-property-results"><div><h2 id="public-listings-title">A place that feels <em>right.</em></h2><p>{properties.length === 0 ? 'New rental listings appear here after administrator review.' : appliedFilters.city || appliedFilters.category !== 'All categories' || appliedFilters.maxRent || appliedFilters.rentalTab !== 'rent' ? `${filteredListings.length} matching places for rent` : 'Explore administrator-approved rental homes across cities.'}</p></div><span className="live-count"><i className="live-dot" /> {filteredListings.length} verified places</span></div>
         <div className="public-listings-grid">{filteredListings.map((property) => <article className="public-listing-card" key={property.id}>
           <div className="public-listing-photo" style={property.image ? { backgroundImage: `linear-gradient(0deg,rgba(10,20,37,.37),transparent 58%),url("${property.image}")` } : undefined}>
             {!property.image && <span className="public-listing-placeholder">{property.type === 'Apartment' ? '🏢' : property.type === 'Hostel' ? '🏨' : '🏠'}</span>}
-            <span className={property.sample ? 'listing-sample' : 'listing-verified'}>{property.sample ? 'Sample property' : '✓ Live listing'}</span><span className="listing-rooms">{property.available_units} {property.available_units === 1 ? 'room' : 'rooms'} available</span>
+            <span className="listing-verified">✓ Admin verified</span><span className="listing-rooms">{property.available_units} {property.available_units === 1 ? 'room' : 'rooms'} available</span>
           </div>
           <div className="public-listing-info"><div className="public-listing-meta"><span>{property.type}</span>{property.rating ? <b>★ {property.rating}</b> : null}</div><h3>{property.name}</h3><p className="listing-location">⌖ {property.city}</p>{property.description && <p className="listing-description">{property.description}</p>}<div className="public-listing-bottom"><span><small>Starting from</small><b>{property.base_rent ? inr(property.base_rent) : 'Ask for rent'}{property.base_rent ? <small> / month</small> : null}</b></span><Link to={`/properties/${property.id}`} aria-label={`Explore ${property.name}`}>Explore <Arrow /></Link></div></div>
         </article>)}</div>
-        {!filteredListings.length && <div className="rental-empty-state"><span>⌂</span><h3>No rentals match these filters yet</h3><p>Try another city, home type or monthly budget.</p><button type="button" onClick={clearSearch}>Clear filters</button></div>}
-        {properties.length < 8 && filteredListings.some((property) => property.sample) && <p className="listings-note">Sample cards are design previews. Properties marked Live come from admin-approved listings.</p>}
+        {!filteredListings.length && <div className="rental-empty-state"><span>⌂</span><h3>{properties.length ? 'No rentals match these filters yet' : 'No verified rentals are published yet'}</h3><p>{properties.length ? 'Try another city, home type or monthly budget.' : 'Only properties approved and published by the Renttrust admin team appear here.'}</p>{properties.length > 0 && <button type="button" onClick={clearSearch}>Clear filters</button>}</div>}
       </section>
 
       <section className="intro-section landing-container" id="services">

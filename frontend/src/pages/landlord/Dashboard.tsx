@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
-import { Badge, BarChart, ErrorNote, Loading, StatCard, Toggle } from '../../components/ui';
+import { Badge, BarChart, ErrorNote, Loading, StatCard } from '../../components/ui';
 import { api } from '../../lib/api';
 import { inr, lakh } from '../../lib/format';
 
@@ -12,13 +12,7 @@ export default function LandlordDashboard() {
 
   useEffect(() => { api('/landlord/dashboard').then(setD).catch((e) => setError(e.message)); }, []);
 
-  const setLive = async (live: boolean) => {
-    try { await api('/landlord/live', { method: 'PATCH', body: { live } }); setD({ ...d, live }); setError(''); }
-    catch (e: any) { setError(e.message); }
-  };
-
   if (!d) return error ? <ErrorNote message={error} /> : <Loading />;
-  const sub = d.subscription;
 
   return (
     <>
@@ -28,13 +22,10 @@ export default function LandlordDashboard() {
 
       <div className="mb-5 flex items-center justify-between gap-4 rounded-2xl bg-gradient-to-r from-forest-800 to-brand p-5 text-white shadow-card">
         <div>
-          <p className="text-lg font-bold">Property is Live {d.live ? 'On' : 'Off'}</p>
-          <p className="text-sm text-white/75">
-            {sub?.active ? `Subscription active · renews ${new Date(sub.renews_on).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })} · auto-expires to Live Off`
-              : 'No active subscription. Choose a package to go live.'}
-          </p>
+          <p className="text-lg font-bold">Public listing approval</p>
+          <p className="text-sm text-white/85">Renttrust admins review property listings and manage what is published on the public website.</p>
         </div>
-        {sub?.active ? <Toggle on={d.live} onChange={setLive} label="Property live" /> : <Link className="btn-gold" to="/landlord/packages">View packages</Link>}
+        {d.propertyCount === 0 && <Link className="btn-gold" to="/landlord/property-profile">Add a property</Link>}
       </div>
 
       {d.propertyCount === 0 && <section className="card mb-5 flex flex-wrap items-center justify-between gap-4 border border-gold/40 bg-amber-50">
