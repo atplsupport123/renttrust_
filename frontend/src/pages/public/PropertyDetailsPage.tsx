@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../../lib/api';
 import { inr } from '../../lib/format';
-import { PublicProperty } from './publicProperties';
+import { PublicProperty, SAMPLE_PROPERTIES } from './publicProperties';
 import MarketingFooter from './MarketingFooter';
 import './marketing-pages.css';
 import './landing.css';
@@ -24,6 +24,13 @@ export default function PropertyDetailsPage() {
     let active = true;
     setLoading(true);
     setError('');
+    if (id.startsWith('sample-')) {
+      const sample = SAMPLE_PROPERTIES.find((item) => item.id === id);
+      setProperty(sample ?? null);
+      setLoading(false);
+      if (!sample) setError('This sample preview could not be found.');
+      return () => { active = false; };
+    }
     api<PropertyDetails>(`/public/properties/${encodeURIComponent(id)}`)
       .then((item) => { if (active) setProperty(item); })
       .catch((reason: Error) => { if (active) setError(reason.message || 'This property is not available right now.'); })
@@ -48,9 +55,10 @@ export default function PropertyDetailsPage() {
             <div className="property-gallery">
               {photos.length ? <img className="property-main-photo" src={photos[0]} alt={`${property.name} property`} /> : <div className="property-main-photo property-photo-placeholder">{property.type === 'Apartment' ? '🏢' : property.type === 'Hostel' ? '🏨' : '🏠'}</div>}
               {photos.length > 1 && <div className="property-thumbnails">{photos.slice(1, 4).map((photo, index) => <img src={photo} key={`${photo.slice(0, 32)}-${index}`} alt={`${property.name}, photo ${index + 2}`} />)}</div>}
+              {property.sample && <span className="detail-sample-label">Sample preview</span>}
             </div>
             <article className="property-detail-copy glass-card">
-              <div className="detail-property-labels"><span>{property.type}</span><span>✓ Admin verified</span></div>
+              <div className="detail-property-labels"><span>{property.type}</span><span>{property.sample ? 'Sample preview' : '✓ Admin verified'}</span></div>
               <h1>{property.name}</h1>
               <p className="detail-location">⌖ {property.city}</p>
               <div className="detail-price"><small>Starting from</small><strong>{property.base_rent ? inr(property.base_rent) : 'Ask for rent'}{property.base_rent ? <span> / month</span> : null}</strong></div>
@@ -62,7 +70,7 @@ export default function PropertyDetailsPage() {
           </section>
 
           <section className="property-detail-extra">
-            <article className="detail-info-card"><div className="section-kicker"><span /> ABOUT THIS PLACE</div><h2>A little more about <em>{property.name}</em></h2><p>{property.description || `${property.type} accommodation in ${property.city}, with rooms available for your next stay.`}</p></article>
+            <article className="detail-info-card"><div className="section-kicker"><span /> ABOUT THIS PLACE</div><h2>A little more about <em>{property.name}</em></h2><p>{property.description || `${property.type} accommodation in ${property.city}, with rooms available for your next stay.`}</p>{property.sample && <p className="detail-sample-note">This is a sample preview, not a live rental listing. Live properties are published by the Renttrust admin team.</p>}</article>
             <article className="detail-info-card"><div className="section-kicker"><span /> AMENITIES & FEATURES</div><h2>Made for everyday <em>comfort.</em></h2>{amenities.length ? <div className="amenity-list">{amenities.map((amenity, index) => <span key={`${amenity}-${index}`}><i>✓</i>{amenity}</span>)}</div> : <p>Contact the property team for amenity details.</p>}{property.gate_open && <p className="detail-gate-time">Gate hours: {property.gate_open.slice(0, 5)} – {property.gate_close?.slice(0, 5) ?? '—'}</p>}</article>
           </section>
           {property.available_rooms?.length ? <section className="detail-rooms-card"><div className="section-kicker"><span /> ROOM OPTIONS</div><h2>Available rooms</h2><div className="detail-room-list">{property.available_rooms.map((room, index) => <div key={`${room.type}-${room.rent}-${index}`}><span><b>{room.type}</b><small>Available to book</small></span><strong>{inr(room.rent)} <small>/ month</small></strong></div>)}</div></section> : null}
