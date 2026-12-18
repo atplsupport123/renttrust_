@@ -12,8 +12,14 @@
 
 /* Readable public site type and the all-rentals browse page. */
 .landing-shell{--muted:#475467}
-.landing-shell .intro-heading>p,.landing-shell .portal-heading>div>p,.landing-shell .experience-copy>p,.landing-shell .public-listings-heading p{color:#344054;font-size:16px;font-weight:550;line-height:1.75}
+.landing-shell .intro-heading>p,.landing-shell .portal-heading>div>p,.landing-shell .public-listings-heading p{color:#344054;font-size:16px;font-weight:550;line-height:1.75}
 .landing-shell .hero-copy>p{color:#eef2f8;font-size:16px;font-weight:550;line-height:1.75}
+.landing-shell .experience-copy>p{max-width:650px;color:#e4eaf5;font-size:18px;font-weight:550;line-height:1.8}
+.landing-shell .experience-copy .band-link{font-size:16px;font-weight:800}
+.landing-shell .band-steps>div>b{font-size:15px}
+.landing-shell .band-steps>div>span{font-size:16px;font-weight:800}
+.landing-shell .band-steps small{color:#c6d0e1;font-size:14px;font-weight:550}
+@media(max-width:620px){.landing-shell .experience-copy>p{font-size:15px;line-height:1.75}.landing-shell .experience-copy .band-link{font-size:14px}.landing-shell .band-steps>div>span{font-size:15px}.landing-shell .band-steps small{font-size:13px}}
 .landing-shell .trust-strip small,.landing-shell .feature-card p,.landing-shell .experience-copy>p,.landing-shell .band-steps p,.landing-shell .portal-card>p,.landing-shell .demo-access>p{font-size:14px;font-weight:550;line-height:1.7}
 .landing-shell .public-listing-meta,.landing-shell .listing-location,.landing-shell .listing-description,.landing-shell .public-listing-bottom small,.landing-shell .public-listing-bottom>a{color:#344054;font-size:12px;font-weight:650}
 .landing-shell .listing-description{min-height:40px;color:#475467;line-height:1.6}
